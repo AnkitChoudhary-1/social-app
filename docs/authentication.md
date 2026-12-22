@@ -32,7 +32,7 @@ The PostgreSQL integration test is opt-in through `TEST_DATABASE_URL` and passes
 - Profiles are created automatically by a database trigger and backfilled for existing users; usernames are case-insensitive unique `CITEXT` constrained to `^[a-z0-9_]{3,30}$`. Display names and bios are length-limited server-side and in the client.
 - Follow/unfollow is idempotent, self-follow is rejected, and follow state is derived from the authenticated viewer. Write endpoints carry per-user database-backed rate limits.
 - Image uploads accept only `multipart/form-data` with a single JPEG or PNG up to 5 MB. The server validates magic bytes, decodes image config dimensions, generates random object keys, and rejects oversized bodies before reading them fully.
-- Images live in a private Altare U3 bucket. The API never grants public bucket access; it returns freshly generated presigned S3 URLs (24-hour lifetime, path-style SigV4) so media is only readable through short-lived links. Uploads and deletes use encrypted credentials injected into the app only.
+- Images live in a private Altare U3 bucket. The API never grants public bucket access; it returns freshly generated presigned S3 URLs (24-hour lifetime, path-style SigV4) so media is only readable through short-lived links. Uploads and deletes are signed directly by the API with SigV4 using encrypted credentials injected into the app only. The API deliberately avoids the AWS SDK for U3 because Altare U3 rejects the SDK's `Accept-Encoding` header and presigned checksum mode.
 - Feed and per-user post lists use keyset cursor pagination on `(created_at, id)` with a bounded page size to avoid offset scans and deep-page cost at 1,000–2,000 users.
 - Deleting a post removes its database row and best-effort deletes the stored image; failed storage cleanup is logged without exposing object contents or credentials.
 
@@ -50,5 +50,6 @@ Verified against the deployed stack:
 - Logout and logout-all revoke sessions and access tokens.
 - Rate-limit buckets record hashed client IPs resolved from the proxy chain.
 - The container applies migrations at startup and `/healthz` returns `200` with security headers.
+- Social core: profiles auto-create and validate edits, follow/unfollow is idempotent and rejects self-follow, invalid image/caption/size uploads are rejected, images upload to private U3 and are readable only through presigned URLs, feed/per-user keyset pagination works, malformed cursors and limits are rejected, owned posts delete with their U3 objects while non-owners receive `404`, and refresh rotation continues to work on social routes.
 
 The production sending domain `isolate.work.gd` has SPF, DKIM, and DMARC records verified in DNSExit. The DNSExit free relay plan is limited to 25 emails per day; raise the relay limit before onboarding 1,000–2,000 users, and monitor deliverability while the domain builds reputation. Resend remains supported for a later custom-domain setup.

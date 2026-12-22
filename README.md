@@ -47,7 +47,7 @@ Page size defaults to 20 (maximum 50). Feed cursors are opaque keyset tokens ord
 - Docker App: `social-app-api` in Prague (`cz-prg`), 512 MB RAM, 50% CPU, 5 GB disk
 - Database: Altare managed PostgreSQL `social-app-db` in Asia, 256 MB RAM, 50% CPU, 1 GB disk
 - Database credentials: injected into the app by Altare with `sslmode=require`, stored in the platform's encrypted variables
-- Media: private Altare U3 bucket `social-app-media` (Europe), attached to the app with encrypted S3 credentials; image URLs are presigned for 24 hours
+- Media: private Altare U3 bucket `social-app-media` (Europe), attached to the app with encrypted S3 credentials; the API signs uploads/deletes directly with SigV4 and returns presigned image URLs valid for 24 hours
 - Image: `ghcr.io/ankitchoudhary-1/social-app-api:latest`, built and published by GitHub Actions
 - Email: DNSExit SMTP relay (`relay.dnsexit.com:587`, STARTTLS) from `Social App <noreply@isolate.work.gd>` using encrypted `SMTP_*` variables
 - Sending domain: `isolate.work.gd` from DNSExit with SPF (`v=spf1 include:dnsexit.com -all`), DKIM (`relay._domainkey`), and DMARC (`p=none`) configured
@@ -60,6 +60,7 @@ Verified against the deployed API and managed database:
 - Password-reset delivery through the DNSExit relay, password change, old-password rejection, and old-session revocation
 - Logout and logout-all revocation
 - Automatic migrations at container startup and `GET /healthz`
+- Social core end-to-end: automatic profile creation and validation, idempotent follow/unfollow, upload validation, image upload to private U3, presigned reads, unsigned read rejection, keyset feed and profile pagination, ownership-protected post deletion with media cleanup, and refresh-token rotation on social routes
 
 Email was switched from Resend's testing sender because Resend rejects free public domains such as `work.gd`. The DNSExit relay free plan currently allows 25 emails per day with unlimited sender addresses and domains; upgrade the relay plan before scaling to 1,000–2,000 users. Initial mail from a new domain may be filtered to spam until the domain builds reputation; marking legitimate mail as not spam and upgrading to a higher-volume relay plan helps. Resend support remains available if a verified custom domain is added later and `RESEND_API_KEY`/`RESEND_FROM` are configured (Resend takes precedence over SMTP when an API key is set).
 
