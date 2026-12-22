@@ -7,7 +7,9 @@ import 'package:http/testing.dart';
 import 'package:social_app/core/auth_api.dart';
 import 'package:social_app/core/session_store.dart';
 import 'package:social_app/core/social_api.dart';
+import 'package:social_app/features/social/comments_screen.dart';
 import 'package:social_app/features/social/create_post_screen.dart';
+import 'package:social_app/features/social/feed_screen.dart';
 import 'package:social_app/features/social/profile_screen.dart';
 
 class MemoryStore implements SessionStore {
@@ -185,6 +187,135 @@ void main() {
     expect(find.text('New Name'), findsOneWidget);
     final patch = calls.where((r) => r.method == 'PATCH').single;
     expect(jsonDecode(patch.body), containsPair('display_name', 'New Name'));
+  });
+
+  testWidgets('feed likes and comments on a post', (t) async {
+    t.view.physicalSize = const Size(400, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    final calls = <http.Request>[];
+    var liked = false;
+    var comments = <Map<String, dynamic>>[
+      {
+        'id': 'c1',
+        'post_id': 'p1',
+        'body': 'first!',
+        'created_at': '2026-12-22T10:05:00Z',
+        'author': {
+          'user_id': 'u2',
+          'username': 'bob',
+          'display_name': 'Bob'
+        },
+        'is_mine': false,
+      }
+    ];
+    Map<String, dynamic> post() => {
+          'id': 'p1',
+          'caption': 'hello',
+          'image_url': 'https://media.test/a.png',
+          'created_at': '2026-12-22T10:00:00Z',
+          'author': {
+            'user_id': 'u1',
+            'username': 'alice',
+            'display_name': 'Alice'
+          },
+          'like_count': liked ? 3 : 2,
+          'comment_count': comments.length,
+          'liked': liked,
+        };
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        calls.add(r);
+        final path = r.url.path;
+        if (path == '/v1/feed') {
+          return http.Response(jsonEncode({'posts': [post()]}), 200);
+        }
+        if (path == '/v1/posts/p1/like' && r.method == 'POST') {
+          liked = true;
+          return http.Response('', 204);
+        }
+        if (path == '/v1/posts/p1/like' && r.method == 'DELETE') {
+          liked = false;
+          return http.Response('', 204);
+        }
+        if (path == '/v1/posts/p1/comments' && r.method == 'GET') {
+          return http.Response(jsonEncode({'comments': comments}), 200);
+        }
+        if (path == '/v1/posts/p1/comments' && r.method == 'POST') {
+          final body = jsonDecode(r.body) as Map<String, dynamic>;
+          final created = {
+            'id': 'c2',
+            'post_id': 'p1',
+            'body': body['body'],
+            'created_at': '2026-12-22T10:06:00Z',
+            'author': {
+              'user_id': 'me',
+              'username': 'me_user',
+              'display_name': 'Me'
+            },
+            'is_mine': true,
+          };
+          comments.add(created);
+          return http.Response(jsonEncode(created), 201);
+        }
+        if (path == '/v1/comments/c2' && r.method == 'DELETE') {
+          comments.removeWhere((c) => c['id'] == 'c2');
+          return http.Response('', 204);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+
+    await t.pumpWidget(CupertinoApp(
+      home: FeedScreen(api: api, onSessionExpired: () {}),
+    ));
+    await t.pumpAndSettle();
+    expect(find.text('2'), findsOneWidget);
+    expect(find.text('1'), findsOneWidget);
+
+    await t.tap(find.byKey(const ValueKey('like-p1')));
+    await t.pumpAndSettle();
+    expect(find.text('3'), findsOneWidget);
+    expect(calls.any((r) => r.method == 'POST' && r.url.path == '/v1/posts/p1/like'),
+        isTrue);
+
+    await t.tap(find.byKey(const ValueKey('like-p1')));
+    await t.pumpAndSettle();
+    expect(find.text('2'), findsOneWidget);
+    expect(
+        calls.any((r) => r.method == 'DELETE' && r.url.path == '/v1/posts/p1/like'),
+        isTrue);
+
+    await t.tap(find.byKey(const ValueKey('comments-p1')));
+    await t.pumpAndSettle();
+    expect(find.byType(CommentsScreen), findsOneWidget);
+    expect(find.text('first!'), findsOneWidget);
+
+    await t.enterText(find.byKey(const ValueKey('comment-input')), 'hello');
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('send-comment')));
+    await t.pumpAndSettle();
+    expect(find.text('hello'), findsOneWidget);
+    final add = calls.lastWhere((r) =>
+        r.method == 'POST' && r.url.path == '/v1/posts/p1/comments');
+    expect(jsonDecode(add.body), {'body': 'hello'});
+
+    await t.tap(find.byKey(const ValueKey('delete-comment-c2')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Delete'));
+    await t.pumpAndSettle();
+    expect(find.text('hello'), findsNothing);
+    expect(find.text('first!'), findsOneWidget);
+
+    Navigator.of(t.element(find.byType(CommentsScreen))).pop();
+    await t.pumpAndSettle();
+    expect(find.text('1'), findsOneWidget);
   });
 
   testWidgets('create post picks an image and shares it', (t) async {

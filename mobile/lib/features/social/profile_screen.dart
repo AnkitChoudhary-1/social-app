@@ -1,7 +1,9 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
+import 'comments_screen.dart';
 import 'sessions_screen.dart';
+import 'user_avatar.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen(
@@ -202,8 +204,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _openPost(PostItem post) async {
-    final own = profile?.isMe == true;
-    final delete = await showCupertinoDialog<bool>(
+    final current = profile;
+    final own = current?.isMe == true;
+    final action = await showCupertinoDialog<String>(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
         title: Text('@${post.authorUsername}'),
@@ -221,25 +224,58 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   padding: const EdgeInsets.only(top: 10),
                   child: Text(post.caption),
                 ),
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Text(
+                  '${post.likeCount} likes · ${post.commentCount} comments',
+                  style: TextStyle(
+                      fontSize: 13,
+                      color: CupertinoColors.secondaryLabel.resolveFrom(ctx)),
+                ),
+              ),
             ],
           ),
         ),
         actions: [
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(ctx, 'comments'),
+            child: const Text('Comments'),
+          ),
           if (own)
             CupertinoDialogAction(
               isDestructiveAction: true,
-              onPressed: () => Navigator.pop(ctx, true),
+              onPressed: () => Navigator.pop(ctx, 'delete'),
               child: const Text('Delete post'),
             ),
           CupertinoDialogAction(
             isDefaultAction: true,
-            onPressed: () => Navigator.pop(ctx, false),
+            onPressed: () => Navigator.pop(ctx, 'close'),
             child: const Text('Close'),
           ),
         ],
       ),
     );
-    if (delete != true || !mounted) return;
+    if (!mounted || action == null) return;
+    if (action == 'comments') {
+      await Navigator.of(context).push(CupertinoPageRoute(
+          builder: (_) => CommentsScreen(
+                api: widget.api,
+                post: post,
+                onSessionExpired: widget.onSessionExpired,
+                onCountChanged: (count) {
+                  if (!mounted) return;
+                  setState(() {
+                    posts = posts
+                        .map((item) => item.id == post.id
+                            ? item.copyWith(commentCount: count)
+                            : item)
+                        .toList();
+                  });
+                },
+              )));
+      return;
+    }
+    if (action != 'delete') return;
     try {
       await widget.api.deletePost(post.id);
       if (!mounted) return;
@@ -423,27 +459,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
       ),
     );
   }
-}
-
-class UserAvatar extends StatelessWidget {
-  const UserAvatar({super.key, required this.username, this.radius = 18});
-  final String username;
-  final double radius;
-
-  @override
-  Widget build(BuildContext context) => Container(
-        width: radius * 2,
-        height: radius * 2,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: CupertinoColors.systemGrey4.resolveFrom(context),
-        ),
-        child: Text(
-          username.isEmpty ? '?' : username[0].toUpperCase(),
-          style: TextStyle(fontSize: radius * 0.8, fontWeight: FontWeight.w600),
-        ),
-      );
 }
 
 class _Stat extends StatelessWidget {

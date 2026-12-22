@@ -39,6 +39,8 @@ class PostItem {
   final String id, caption, imageUrl;
   final String authorUserId, authorUsername, authorDisplayName;
   final DateTime? createdAt;
+  final int likeCount, commentCount;
+  final bool liked;
 
   const PostItem({
     required this.id,
@@ -48,6 +50,9 @@ class PostItem {
     required this.authorUsername,
     required this.authorDisplayName,
     this.createdAt,
+    this.likeCount = 0,
+    this.commentCount = 0,
+    this.liked = false,
   });
 
   factory PostItem.fromJson(Map<String, dynamic> json) {
@@ -60,8 +65,72 @@ class PostItem {
       authorUsername: author['username'] as String? ?? '',
       authorDisplayName: author['display_name'] as String? ?? '',
       createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
+      likeCount: (json['like_count'] as num?)?.toInt() ?? 0,
+      commentCount: (json['comment_count'] as num?)?.toInt() ?? 0,
+      liked: json['liked'] == true,
     );
   }
+
+  PostItem copyWith({int? likeCount, int? commentCount, bool? liked}) =>
+      PostItem(
+        id: id,
+        caption: caption,
+        imageUrl: imageUrl,
+        authorUserId: authorUserId,
+        authorUsername: authorUsername,
+        authorDisplayName: authorDisplayName,
+        createdAt: createdAt,
+        likeCount: likeCount ?? this.likeCount,
+        commentCount: commentCount ?? this.commentCount,
+        liked: liked ?? this.liked,
+      );
+}
+
+class CommentItem {
+  final String id, postId, body;
+  final String authorUserId, authorUsername, authorDisplayName;
+  final DateTime? createdAt;
+  final bool isMine;
+
+  const CommentItem({
+    required this.id,
+    required this.postId,
+    required this.body,
+    required this.authorUserId,
+    required this.authorUsername,
+    required this.authorDisplayName,
+    this.createdAt,
+    this.isMine = false,
+  });
+
+  factory CommentItem.fromJson(Map<String, dynamic> json) {
+    final author = (json['author'] as Map<String, dynamic>?) ?? const {};
+    return CommentItem(
+      id: json['id'] as String? ?? '',
+      postId: json['post_id'] as String? ?? '',
+      body: json['body'] as String? ?? '',
+      authorUserId: author['user_id'] as String? ?? '',
+      authorUsername: author['username'] as String? ?? '',
+      authorDisplayName: author['display_name'] as String? ?? '',
+      createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
+      isMine: json['is_mine'] == true,
+    );
+  }
+}
+
+class CommentPage {
+  final List<CommentItem> comments;
+  final String? nextCursor;
+
+  const CommentPage({required this.comments, this.nextCursor});
+
+  factory CommentPage.fromJson(Map<String, dynamic> json) => CommentPage(
+        comments: ((json['comments'] as List?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(CommentItem.fromJson)
+            .toList(),
+        nextCursor: json['next_cursor'] as String?,
+      );
 }
 
 class PostPage {
@@ -151,6 +220,39 @@ class SocialApi {
     _expect(response, 204);
   }
 
+  Future<void> likePost(String id) async {
+    final response = await auth.authorizedRequest(
+        'POST', '/v1/posts/${Uri.encodeComponent(id)}/like');
+    _expect(response, 204);
+  }
+
+  Future<void> unlikePost(String id) async {
+    final response = await auth.authorizedRequest(
+        'DELETE', '/v1/posts/${Uri.encodeComponent(id)}/like');
+    _expect(response, 204);
+  }
+
+  Future<CommentPage> comments(String postId, {String? cursor}) async {
+    final uri = Uri(
+        path: '/v1/posts/${Uri.encodeComponent(postId)}/comments',
+        queryParameters: cursor == null ? null : {'cursor': cursor});
+    final response = await auth.authorizedRequest('GET', uri.toString());
+    return CommentPage.fromJson(_expect(response, 200));
+  }
+
+  Future<CommentItem> addComment(String postId, String body) async {
+    final response = await auth.authorizedRequest(
+        'POST', '/v1/posts/${Uri.encodeComponent(postId)}/comments',
+        bodyBytes: utf8.encode(jsonEncode({'body': body})));
+    return CommentItem.fromJson(_expect(response, 201));
+  }
+
+  Future<void> deleteComment(String id) async {
+    final response = await auth.authorizedRequest(
+        'DELETE', '/v1/comments/${Uri.encodeComponent(id)}');
+    _expect(response, 204);
+  }
+
   Map<String, dynamic> _expect(http.Response response, int status) {
     if (response.statusCode == status) {
       if (status == 204) return const {};
@@ -178,6 +280,8 @@ class SocialApi {
         return 'Bio must be 300 characters or fewer.';
       case 'invalid_caption':
         return 'Caption must be 2,200 characters or fewer.';
+      case 'invalid_comment':
+        return 'Comment must be 1–1,000 characters.';
       case 'image_too_large':
         return 'Choose an image under 5 MB.';
       case 'invalid_image':

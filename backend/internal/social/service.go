@@ -59,16 +59,33 @@ type Author struct {
 }
 
 type Post struct {
-	ID        string    `json:"id"`
-	Caption   string    `json:"caption"`
-	ImageURL  string    `json:"image_url"`
-	CreatedAt time.Time `json:"created_at"`
-	Author    Author    `json:"author"`
+	ID           string    `json:"id"`
+	Caption      string    `json:"caption"`
+	ImageURL     string    `json:"image_url"`
+	CreatedAt    time.Time `json:"created_at"`
+	Author       Author    `json:"author"`
+	LikeCount    int64     `json:"like_count"`
+	CommentCount int64     `json:"comment_count"`
+	Liked        bool      `json:"liked"`
 }
 
 type PostPage struct {
 	Posts      []Post `json:"posts"`
 	NextCursor string `json:"next_cursor,omitempty"`
+}
+
+type Comment struct {
+	ID        string    `json:"id"`
+	PostID    string    `json:"post_id"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"created_at"`
+	Author    Author    `json:"author"`
+	IsMine    bool      `json:"is_mine"`
+}
+
+type CommentPage struct {
+	Comments   []Comment `json:"comments"`
+	NextCursor string    `json:"next_cursor,omitempty"`
 }
 
 type pageCursor struct {
@@ -321,7 +338,10 @@ func (s *Service) Feed(ctx context.Context, viewerID, rawCursor string, limit in
 		cursorTime, cursorID = cursor.CreatedAt, cursor.ID
 	}
 	rows, err := s.DB.Query(ctx, `
-SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.display_name
+SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.display_name,
+  (SELECT count(*) FROM post_likes pl WHERE pl.post_id = p.id),
+  (SELECT count(*) FROM comments c WHERE c.post_id = p.id),
+  EXISTS (SELECT 1 FROM post_likes pl WHERE pl.post_id = p.id AND pl.user_id = $1)
 FROM posts p
 JOIN profiles pr ON pr.user_id = p.user_id
 JOIN users u ON u.id = p.user_id AND u.status = 'active'
@@ -367,11 +387,12 @@ func scanPost(rows pgx.Rows) (Post, string, error) {
 	var post Post
 	var imageKey string
 	err := rows.Scan(&post.ID, &post.Caption, &imageKey, &post.CreatedAt,
-		&post.Author.UserID, &post.Author.Username, &post.Author.DisplayName)
+		&post.Author.UserID, &post.Author.Username, &post.Author.DisplayName,
+		&post.LikeCount, &post.CommentCount, &post.Liked)
 	return post, imageKey, err
 }
 
-func (s *Service) UserPosts(ctx context.Context, username, rawCursor string, limit int) (PostPage, error) {
+func (s *Service) UserPosts(ctx context.Context, viewerID, username, rawCursor string, limit int) (PostPage, error) {
 	if limit < 1 || limit > MaxPageSize {
 		return PostPage{}, ErrInvalidLimit
 	}
@@ -388,13 +409,16 @@ func (s *Service) UserPosts(ctx context.Context, username, rawCursor string, lim
 		cursorTime, cursorID = cursor.CreatedAt, cursor.ID
 	}
 	rows, err := s.DB.Query(ctx, `
-SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.display_name
+SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.display_name,
+  (SELECT count(*) FROM post_likes pl WHERE pl.post_id = p.id),
+  (SELECT count(*) FROM comments c WHERE c.post_id = p.id),
+  EXISTS (SELECT 1 FROM post_likes pl WHERE pl.post_id = p.id AND pl.user_id = $5)
 FROM posts p
 JOIN profiles pr ON pr.user_id = p.user_id
 WHERE p.user_id = $1
   AND ($2::timestamptz IS NULL OR (p.created_at, p.id) < ($2::timestamptz, $3::uuid))
 ORDER BY p.created_at DESC, p.id DESC
-LIMIT $4`, target, cursorTime, cursorID, limit+1)
+LIMIT $4`, target, cursorTime, cursorID, limit+1, viewerID)
 	if err != nil {
 		return PostPage{}, err
 	}
@@ -447,6 +471,162 @@ func (s *Service) DeletePost(ctx context.Context, userID, postID string) error {
 		if deleteErr := s.Media.Delete(cleanupCtx, imageKey); deleteErr != nil && s.Log != nil {
 			s.Log.Error("deleted post media cleanup failed", "error", deleteErr)
 		}
+	}
+	return nil
+}
+
+func (s *Service) postExists(ctx context.Context, postID string) error {
+	var exists bool
+	err := s.DB.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT 1 FROM posts p
+  JOIN users u ON u.id = p.user_id AND u.status = 'active'
+  WHERE p.id = $1
+)`, postID).Scan(&exists)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Service) LikePost(ctx context.Context, userID, postID string) error {
+	if !validUUID(postID) {
+		return ErrNotFound
+	}
+	tag, err := s.DB.Exec(ctx, `
+INSERT INTO post_likes(post_id, user_id)
+SELECT p.id, $2 FROM posts p
+JOIN users u ON u.id = p.user_id AND u.status = 'active'
+WHERE p.id = $1
+ON CONFLICT (post_id, user_id) DO NOTHING`, postID, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return s.postExists(ctx, postID)
+	}
+	return nil
+}
+
+func (s *Service) UnlikePost(ctx context.Context, userID, postID string) error {
+	if !validUUID(postID) {
+		return ErrNotFound
+	}
+	tag, err := s.DB.Exec(ctx, `DELETE FROM post_likes WHERE post_id = $1 AND user_id = $2`, postID, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return s.postExists(ctx, postID)
+	}
+	return nil
+}
+
+func (s *Service) CreateComment(ctx context.Context, userID, postID, body string) (Comment, error) {
+	if !validUUID(postID) {
+		return Comment{}, ErrNotFound
+	}
+	body, err := ValidateComment(body)
+	if err != nil {
+		return Comment{}, err
+	}
+	var comment Comment
+	err = s.DB.QueryRow(ctx, `
+WITH inserted AS (
+  INSERT INTO comments(post_id, user_id, body)
+  SELECT p.id, $2, $3 FROM posts p
+  JOIN users u ON u.id = p.user_id AND u.status = 'active'
+  WHERE p.id = $1
+  RETURNING id, post_id, user_id, body, created_at
+)
+SELECT i.id, i.post_id, i.body, i.created_at, pr.user_id, pr.username, pr.display_name
+FROM inserted i
+JOIN profiles pr ON pr.user_id = i.user_id`, postID, userID, body).Scan(
+		&comment.ID, &comment.PostID, &comment.Body, &comment.CreatedAt,
+		&comment.Author.UserID, &comment.Author.Username, &comment.Author.DisplayName,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Comment{}, ErrNotFound
+	}
+	if err != nil {
+		return Comment{}, err
+	}
+	comment.IsMine = true
+	return comment, nil
+}
+
+func (s *Service) Comments(ctx context.Context, viewerID, postID, rawCursor string, limit int) (CommentPage, error) {
+	if !validUUID(postID) {
+		return CommentPage{}, ErrNotFound
+	}
+	if limit < 1 || limit > MaxPageSize {
+		return CommentPage{}, ErrInvalidLimit
+	}
+	cursor, err := decodeCursor(rawCursor)
+	if err != nil {
+		return CommentPage{}, err
+	}
+	if err = s.postExists(ctx, postID); err != nil {
+		return CommentPage{}, err
+	}
+	var cursorTime, cursorID any
+	if cursor != nil {
+		cursorTime, cursorID = cursor.CreatedAt, cursor.ID
+	}
+	rows, err := s.DB.Query(ctx, `
+SELECT c.id, c.post_id, c.body, c.created_at, c.user_id, pr.username, pr.display_name
+FROM comments c
+JOIN profiles pr ON pr.user_id = c.user_id
+JOIN users u ON u.id = c.user_id AND u.status = 'active'
+WHERE c.post_id = $1
+  AND ($2::timestamptz IS NULL OR (c.created_at, c.id) > ($2::timestamptz, $3::uuid))
+ORDER BY c.created_at ASC, c.id ASC
+LIMIT $4`, postID, cursorTime, cursorID, limit+1)
+	if err != nil {
+		return CommentPage{}, err
+	}
+	defer rows.Close()
+	comments := make([]Comment, 0, limit)
+	var lastCreated time.Time
+	var lastID string
+	hasMore := false
+	for rows.Next() {
+		if len(comments) == limit {
+			hasMore = true
+			break
+		}
+		var comment Comment
+		if err := rows.Scan(&comment.ID, &comment.PostID, &comment.Body, &comment.CreatedAt,
+			&comment.Author.UserID, &comment.Author.Username, &comment.Author.DisplayName); err != nil {
+			return CommentPage{}, err
+		}
+		comment.IsMine = comment.Author.UserID == viewerID
+		comments = append(comments, comment)
+		lastCreated, lastID = comment.CreatedAt, comment.ID
+	}
+	if err := rows.Err(); err != nil {
+		return CommentPage{}, err
+	}
+	page := CommentPage{Comments: comments}
+	if hasMore {
+		page.NextCursor = encodeCursor(lastCreated, lastID)
+	}
+	return page, nil
+}
+
+func (s *Service) DeleteComment(ctx context.Context, userID, commentID string) error {
+	if !validUUID(commentID) {
+		return ErrNotFound
+	}
+	tag, err := s.DB.Exec(ctx, `DELETE FROM comments WHERE id = $1 AND user_id = $2`, commentID, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
 	}
 	return nil
 }

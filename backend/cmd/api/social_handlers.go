@@ -61,6 +61,8 @@ func (s *server) writeSocialError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "invalid_bio")
 	case errors.Is(err, social.ErrInvalidCaption):
 		writeError(w, http.StatusBadRequest, "invalid_caption")
+	case errors.Is(err, social.ErrInvalidComment):
+		writeError(w, http.StatusBadRequest, "invalid_comment")
 	case errors.Is(err, social.ErrInvalidImage):
 		writeError(w, http.StatusBadRequest, "invalid_image")
 	case errors.Is(err, social.ErrImageTooLarge):
@@ -202,7 +204,8 @@ func (s *server) feed(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) userPosts(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireSocialUser(w, r); !ok {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
 		return
 	}
 	limit, cursor, err := parsePageQuery(r)
@@ -212,7 +215,7 @@ func (s *server) userPosts(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
-	page, err := s.social.UserPosts(ctx, r.PathValue("username"), cursor, limit)
+	page, err := s.social.UserPosts(ctx, userID, r.PathValue("username"), cursor, limit)
 	if err != nil {
 		s.writeSocialError(w, err)
 		return
@@ -283,6 +286,98 @@ func (s *server) deletePost(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
 	if err := s.social.DeletePost(ctx, userID, r.PathValue("id")); err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) likePost(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "like-user", userID, 600, 15*time.Minute) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	if err := s.social.LikePost(ctx, userID, r.PathValue("id")); err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) unlikePost(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "like-user", userID, 600, 15*time.Minute) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	if err := s.social.UnlikePost(ctx, userID, r.PathValue("id")); err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	limit, cursor, err := parsePageQuery(r)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	page, err := s.social.Comments(ctx, userID, r.PathValue("id"), cursor, limit)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "comment-user", userID, 120, 15*time.Minute) {
+		return
+	}
+	var input struct {
+		Body string `json:"body"`
+	}
+	if !decodeJSONBody(w, r, &input) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	comment, err := s.social.CreateComment(ctx, userID, r.PathValue("id"), input.Body)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, comment)
+}
+
+func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	if err := s.social.DeleteComment(ctx, userID, r.PathValue("id")); err != nil {
 		s.writeSocialError(w, err)
 		return
 	}

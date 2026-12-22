@@ -17,6 +17,7 @@ const (
 	maxImageSide    = 12000
 	maxImagePixels  = 50_000_000
 	MaxCaptionRunes = 2200
+	MaxCommentRunes = 1000
 	MaxDisplayRunes = 60
 	MaxBioRunes     = 300
 )
@@ -32,6 +33,7 @@ var (
 	ErrInvalidDisplayName = errors.New("invalid display name")
 	ErrInvalidBio         = errors.New("invalid bio")
 	ErrInvalidCaption     = errors.New("invalid caption")
+	ErrInvalidComment     = errors.New("invalid comment")
 	ErrInvalidImage       = errors.New("invalid image")
 	ErrImageTooLarge      = errors.New("image too large")
 )
@@ -66,6 +68,15 @@ func ValidateCaption(raw string) (string, error) {
 	value := strings.TrimSpace(raw)
 	if utf8.RuneCountInString(value) > MaxCaptionRunes {
 		return "", ErrInvalidCaption
+	}
+	return value, nil
+}
+
+func ValidateComment(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	count := utf8.RuneCountInString(value)
+	if count < 1 || count > MaxCommentRunes {
+		return "", ErrInvalidComment
 	}
 	return value, nil
 }

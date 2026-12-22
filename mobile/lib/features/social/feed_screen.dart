@@ -1,7 +1,10 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
+import 'comments_screen.dart';
 import 'profile_screen.dart';
+import 'time_format.dart';
+import 'user_avatar.dart';
 
 class FeedScreen extends StatefulWidget {
   const FeedScreen(
@@ -134,6 +137,55 @@ class _FeedScreenState extends State<FeedScreen> {
     if (mounted) _load(clear: true);
   }
 
+  Future<void> _toggleLike(PostItem post) async {
+    final wasLiked = post.liked;
+    _replacePost(post.copyWith(
+      liked: !wasLiked,
+      likeCount: wasLiked ? post.likeCount - 1 : post.likeCount + 1,
+    ));
+    try {
+      if (wasLiked) {
+        await widget.api.unlikePost(post.id);
+      } else {
+        await widget.api.likePost(post.id);
+      }
+    } on SessionExpired {
+      _replacePost(post);
+      if (mounted) widget.onSessionExpired();
+    } on AuthException catch (e) {
+      _replacePost(post);
+      if (mounted) setState(() => notice = e.message);
+    } on SocialException catch (e) {
+      _replacePost(post);
+      if (mounted) setState(() => notice = e.message);
+    } catch (_) {
+      _replacePost(post);
+      if (mounted) setState(() => notice = 'Could not update the like.');
+    }
+  }
+
+  void _replacePost(PostItem post) {
+    if (!mounted) return;
+    final index = posts.indexWhere((item) => item.id == post.id);
+    if (index < 0) return;
+    setState(() => posts[index] = post);
+  }
+
+  Future<void> _openComments(PostItem post) async {
+    await Navigator.of(context).push(CupertinoPageRoute(
+        builder: (_) => CommentsScreen(
+              api: widget.api,
+              post: post,
+              onSessionExpired: widget.onSessionExpired,
+              onCountChanged: (count) {
+                final current = posts.where((item) => item.id == post.id);
+                if (current.isEmpty) return;
+                _replacePost(
+                    current.first.copyWith(commentCount: count));
+              },
+            )));
+  }
+
   @override
   Widget build(BuildContext context) {
     final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
@@ -207,6 +259,8 @@ class _FeedScreenState extends State<FeedScreen> {
                   (context, index) => PostCard(
                     post: posts[index],
                     onOpenProfile: _openProfile,
+                    onToggleLike: _toggleLike,
+                    onOpenComments: _openComments,
                   ),
                   childCount: posts.length,
                 ),
@@ -231,9 +285,17 @@ class _FeedScreenState extends State<FeedScreen> {
 }
 
 class PostCard extends StatelessWidget {
-  const PostCard({super.key, required this.post, required this.onOpenProfile});
+  const PostCard({
+    super.key,
+    required this.post,
+    required this.onOpenProfile,
+    required this.onToggleLike,
+    required this.onOpenComments,
+  });
   final PostItem post;
   final ValueChanged<String> onOpenProfile;
+  final ValueChanged<PostItem> onToggleLike;
+  final ValueChanged<PostItem> onOpenComments;
 
   @override
   Widget build(BuildContext context) {
@@ -298,9 +360,38 @@ class PostCard extends StatelessWidget {
               ),
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.only(left: 2, top: 2),
+            child: Row(
+              children: [
+                _PostAction(
+                  key: ValueKey('like-${post.id}'),
+                  icon: post.liked
+                      ? CupertinoIcons.heart_fill
+                      : CupertinoIcons.heart,
+                  color: post.liked
+                      ? CupertinoColors.systemRed.resolveFrom(context)
+                      : CupertinoColors.label.resolveFrom(context),
+                  label: '${post.likeCount}',
+                  semanticsLabel:
+                      post.liked ? 'Unlike post' : 'Like post',
+                  onTap: () => onToggleLike(post),
+                ),
+                const SizedBox(width: 6),
+                _PostAction(
+                  key: ValueKey('comments-${post.id}'),
+                  icon: CupertinoIcons.chat_bubble,
+                  color: CupertinoColors.label.resolveFrom(context),
+                  label: '${post.commentCount}',
+                  semanticsLabel: 'Comments',
+                  onTap: () => onOpenComments(post),
+                ),
+              ],
+            ),
+          ),
           if (post.caption.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+              padding: const EdgeInsets.fromLTRB(12, 2, 12, 0),
               child: Text.rich(
                 TextSpan(
                   children: [
@@ -319,12 +410,43 @@ class PostCard extends StatelessWidget {
   }
 }
 
-String relativeTime(DateTime? time) {
-  if (time == null) return '';
-  final difference = DateTime.now().toUtc().difference(time.toUtc());
-  if (difference.isNegative || difference.inMinutes < 1) return 'now';
-  if (difference.inHours < 1) return '${difference.inMinutes}m';
-  if (difference.inDays < 1) return '${difference.inHours}h';
-  if (difference.inDays < 7) return '${difference.inDays}d';
-  return '${time.toLocal().year}-${time.toLocal().month.toString().padLeft(2, '0')}-${time.toLocal().day.toString().padLeft(2, '0')}';
+class _PostAction extends StatelessWidget {
+  const _PostAction({
+    super.key,
+    required this.icon,
+    required this.color,
+    required this.label,
+    required this.semanticsLabel,
+    required this.onTap,
+  });
+  final IconData icon;
+  final Color color;
+  final String label;
+  final String semanticsLabel;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        label: semanticsLabel,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 24, color: color),
+                const SizedBox(width: 6),
+                Text(label,
+                    style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                        color: color)),
+              ],
+            ),
+          ),
+        ),
+      );
 }

@@ -70,6 +70,14 @@ func TestValidation(t *testing.T) {
 	if _, err := ValidateCaption(strings.Repeat("c", 2201)); err != ErrInvalidCaption {
 		t.Fatalf("caption error = %v", err)
 	}
+	if comment, err := ValidateComment("  hello there  "); err != nil || comment != "hello there" {
+		t.Fatalf("comment = %q, %v", comment, err)
+	}
+	for _, value := range []string{"", " \n\t ", strings.Repeat("c", MaxCommentRunes+1)} {
+		if _, err := ValidateComment(value); err != ErrInvalidComment {
+			t.Fatalf("comment %q error = %v", value, err)
+		}
+	}
 }
 
 func TestCursorRoundTrip(t *testing.T) {

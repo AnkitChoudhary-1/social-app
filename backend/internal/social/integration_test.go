@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -214,12 +215,137 @@ func TestSocialCorePostgres(t *testing.T) {
 	if err != nil || len(emptyFeed.Posts) != 3 {
 		t.Fatalf("bob followed feed = %+v, %v", emptyFeed, err)
 	}
-	userPosts, err := svc.UserPosts(ctx, "alice_1", "", 20)
+	userPosts, err := svc.UserPosts(ctx, bobID, "alice_1", "", 20)
 	if err != nil || len(userPosts.Posts) != 3 {
 		t.Fatalf("alice posts = %+v, %v", userPosts, err)
 	}
-	if _, err = svc.UserPosts(ctx, "missing", "", 20); err != ErrNotFound {
+	if _, err = svc.UserPosts(ctx, bobID, "missing", "", 20); err != ErrNotFound {
 		t.Fatalf("missing user posts error = %v", err)
+	}
+
+	// Likes are idempotent and reflected in both feed and profile post lists.
+	if err = svc.LikePost(ctx, bobID, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.LikePost(ctx, bobID, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.LikePost(ctx, bobID, "not-a-uuid"); err != ErrNotFound {
+		t.Fatalf("invalid post id like error = %v", err)
+	}
+	if err = svc.LikePost(ctx, bobID, "00000000-0000-0000-0000-000000000000"); err != ErrNotFound {
+		t.Fatalf("missing post like error = %v", err)
+	}
+	bobFeed, err := svc.Feed(ctx, bobID, "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var likedPost *Post
+	for i := range bobFeed.Posts {
+		if bobFeed.Posts[i].ID == second.ID {
+			likedPost = &bobFeed.Posts[i]
+		}
+	}
+	if likedPost == nil || likedPost.LikeCount != 1 || !likedPost.Liked || likedPost.CommentCount != 0 {
+		t.Fatalf("liked post in bob feed = %+v", likedPost)
+	}
+	aliceView, err := svc.UserPosts(ctx, aliceID, "alice_1", "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range aliceView.Posts {
+		if p.ID == second.ID && (p.LikeCount != 1 || p.Liked) {
+			t.Fatalf("liked post in alice view = %+v", p)
+		}
+	}
+
+	// Comments: validation, creation, keyset pagination, ownership, deletion.
+	for _, body := range []string{"   ", strings.Repeat("c", MaxCommentRunes+1)} {
+		if _, err = svc.CreateComment(ctx, bobID, second.ID, body); err != ErrInvalidComment {
+			t.Fatalf("invalid comment %q error = %v", body[:min(len(body), 8)], err)
+		}
+	}
+	firstComment, err := svc.CreateComment(ctx, bobID, second.ID, "  nice shot  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstComment.Body != "nice shot" || firstComment.Author.Username != "bob_1" || !firstComment.IsMine || firstComment.PostID != second.ID {
+		t.Fatalf("created comment = %+v", firstComment)
+	}
+	secondComment, err := svc.CreateComment(ctx, aliceID, second.ID, "thanks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.CreateComment(ctx, bobID, "00000000-0000-0000-0000-000000000000", "hello"); err != ErrNotFound {
+		t.Fatalf("missing post comment error = %v", err)
+	}
+	commentPage, err := svc.Comments(ctx, bobID, second.ID, "", 1)
+	if err != nil || len(commentPage.Comments) != 1 || commentPage.NextCursor == "" {
+		t.Fatalf("first comments page = %+v, %v", commentPage, err)
+	}
+	nextComments, err := svc.Comments(ctx, bobID, second.ID, commentPage.NextCursor, 1)
+	if err != nil || len(nextComments.Comments) != 1 || nextComments.NextCursor != "" {
+		t.Fatalf("second comments page = %+v, %v", nextComments, err)
+	}
+	seen := map[string]bool{
+		commentPage.Comments[0].ID:  true,
+		nextComments.Comments[0].ID: true,
+	}
+	if !seen[firstComment.ID] || !seen[secondComment.ID] {
+		t.Fatalf("comment pages missing comments: %+v / %+v", commentPage.Comments, nextComments.Comments)
+	}
+	if _, err = svc.Comments(ctx, bobID, "not-a-uuid", "", 20); err != ErrNotFound {
+		t.Fatalf("invalid post comments error = %v", err)
+	}
+	if _, err = svc.Comments(ctx, bobID, second.ID, "bad-cursor", 20); err != ErrInvalidCursor {
+		t.Fatalf("bad comments cursor error = %v", err)
+	}
+	bobFeed, err = svc.Feed(ctx, bobID, "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range bobFeed.Posts {
+		if p.ID == second.ID && p.CommentCount != 2 {
+			t.Fatalf("post comment count = %+v", p)
+		}
+	}
+	if err = svc.DeleteComment(ctx, bobID, secondComment.ID); err != ErrNotFound {
+		t.Fatalf("non-owner comment delete error = %v", err)
+	}
+	if err = svc.DeleteComment(ctx, aliceID, secondComment.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.DeleteComment(ctx, bobID, firstComment.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.DeleteComment(ctx, bobID, firstComment.ID); err != ErrNotFound {
+		t.Fatalf("deleted comment error = %v", err)
+	}
+	if err = svc.UnlikePost(ctx, bobID, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.UnlikePost(ctx, bobID, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.UnlikePost(ctx, bobID, "00000000-0000-0000-0000-000000000000"); err != ErrNotFound {
+		t.Fatalf("missing post unlike error = %v", err)
+	}
+	bobFeed, err = svc.Feed(ctx, bobID, "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range bobFeed.Posts {
+		if p.ID == second.ID && (p.LikeCount != 0 || p.Liked || p.CommentCount != 0) {
+			t.Fatalf("post after unlike = %+v", p)
+		}
+	}
+
+	// Deleting a post cascades its likes and comments.
+	if err = svc.LikePost(ctx, bobID, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.CreateComment(ctx, bobID, first.ID, "cascade me"); err != nil {
+		t.Fatal(err)
 	}
 
 	if err = svc.DeletePost(ctx, bobID, first.ID); err != ErrNotFound {
@@ -227,6 +353,13 @@ func TestSocialCorePostgres(t *testing.T) {
 	}
 	if err = svc.DeletePost(ctx, aliceID, first.ID); err != nil {
 		t.Fatal(err)
+	}
+	var leftoverLikes, leftoverComments int64
+	if err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM post_likes WHERE post_id=$1), (SELECT count(*) FROM comments WHERE post_id=$1)`, first.ID).Scan(&leftoverLikes, &leftoverComments); err != nil {
+		t.Fatal(err)
+	}
+	if leftoverLikes != 0 || leftoverComments != 0 {
+		t.Fatalf("cascade leftovers = %d likes, %d comments", leftoverLikes, leftoverComments)
 	}
 	if media.count() != 2 {
 		t.Fatalf("media count after delete = %d", media.count())
