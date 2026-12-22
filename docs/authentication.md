@@ -18,7 +18,7 @@ The backend refuses authentication when PostgreSQL or SMTP is not configured. It
 - Flutter refresh-token storage: uses platform secure storage in `mobile/lib/core/session_store.dart`.
 - Login, refresh, logout, and authenticated session API client: connected through a short-lived access token and secure refresh-token storage.
 - Database-backed login and signup rate-limit buckets: implemented with separate IP and account buckets; raw identifiers are hashed before storage.
-- Resend verification and reset-code delivery: implemented behind `RESEND_API_KEY` and `RESEND_FROM`; SMTP remains a TLS fallback through `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and `SMTP_FROM`.
+- Verification and reset-code delivery: implemented through Resend (`RESEND_API_KEY`, `RESEND_FROM`) or TLS SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`); Resend takes precedence when its API key is set.
 - Email verification endpoint: `POST /v1/auth/verify-email` with `{ "token": "..." }`; the challenge is consumed atomically and expires after 24 hours.
 - Password reset: `POST /v1/auth/password-reset/request` and `POST /v1/auth/password-reset/complete`; reset invalidates every existing session and access token.
 - Device sessions: authenticated `GET /v1/auth/sessions`, `DELETE /v1/auth/sessions/{id}`, and `POST /v1/auth/logout-all`.
@@ -28,17 +28,17 @@ The PostgreSQL integration test is opt-in through `TEST_DATABASE_URL` and passes
 
 ## Deployment verification
 
-Deployed at `https://social-app-api.go.altare.global` as an Altare Docker App with managed PostgreSQL and Resend email delivery.
+Deployed at `https://social-app-api.go.altare.global` as an Altare Docker App with managed PostgreSQL and DNSExit SMTP relay delivery from `Social App <noreply@isolate.work.gd>`.
 
 Verified against the deployed stack:
 
-- Signup returns a generic accepted response and Resend delivers a verification code.
+- Signup returns a generic accepted response and the relay delivers a verification code.
 - Single-use verification activates login; unverified accounts cannot log in.
 - Login issues a 10-minute access token and a 30-day refresh token.
 - Refresh rotates both tokens, revokes the old access token, and rejects replay of the consumed refresh token by revoking the account's sessions.
-- Password reset delivers a 30-minute code, invalidates old sessions and access tokens, rejects the old password, and accepts the new password.
+- Password reset delivers a 30-minute code through the relay, invalidates old sessions and access tokens, rejects the old password, and accepts the new password.
 - Logout and logout-all revoke sessions and access tokens.
 - Rate-limit buckets record hashed client IPs resolved from the proxy chain.
 - The container applies migrations at startup and `/healthz` returns `200` with security headers.
 
-Production email still needs a verified Resend sending domain in `RESEND_FROM`; `onboarding@resend.dev` only delivers to the Resend account owner.
+The production sending domain `isolate.work.gd` has SPF, DKIM, and DMARC records verified in DNSExit. The DNSExit free relay plan is limited to 25 emails per day; raise the relay limit before onboarding 1,000–2,000 users, and monitor deliverability while the domain builds reputation. Resend remains supported for a later custom-domain setup.

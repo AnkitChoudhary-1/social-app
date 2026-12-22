@@ -26,18 +26,19 @@ Validation passes with `go test ./...`, `go vet ./...`, `flutter analyze`, and `
 - Database: Altare managed PostgreSQL `social-app-db` in Asia, 256 MB RAM, 50% CPU, 1 GB disk
 - Database credentials: injected into the app by Altare with `sslmode=require`, stored in the platform's encrypted variables
 - Image: `ghcr.io/ankitchoudhary-1/social-app-api:latest`, built and published by GitHub Actions
-- Email: Resend HTTPS API using encrypted `RESEND_API_KEY`; `RESEND_FROM` is currently `onboarding@resend.dev` for testing
+- Email: DNSExit SMTP relay (`relay.dnsexit.com:587`, STARTTLS) from `Social App <noreply@isolate.work.gd>` using encrypted `SMTP_*` variables
+- Sending domain: `isolate.work.gd` from DNSExit with SPF (`v=spf1 include:dnsexit.com -all`), DKIM (`relay._domainkey`), and DMARC (`p=none`) configured
 
 Verified against the deployed API and managed database:
 
-- Signup, real Resend verification delivery, verification, login, and active-session listing
+- Signup, verification-code delivery through the DNSExit relay, verification, login, and active-session listing
 - Access-token renewal with refresh-token rotation and old-access revocation
 - Refresh-token replay rejection and full session-set revocation
-- Password-reset delivery, password change, old-password rejection, and old-session revocation
+- Password-reset delivery through the DNSExit relay, password change, old-password rejection, and old-session revocation
 - Logout and logout-all revocation
 - Automatic migrations at container startup and `GET /healthz`
 
-`onboarding@resend.dev` can only deliver to the Resend account owner's address. Real multi-user signup requires a verified sending domain in Resend; after verifying one, update the encrypted `RESEND_FROM` variable and restart the app.
+Email was switched from Resend's testing sender because Resend rejects free public domains such as `work.gd`. The DNSExit relay free plan currently allows 25 emails per day with unlimited sender addresses and domains; upgrade the relay plan before scaling to 1,000–2,000 users. Initial mail from a new domain may be filtered to spam until the domain builds reputation; marking legitimate mail as not spam and upgrading to a higher-volume relay plan helps. Resend support remains available if a verified custom domain is added later and `RESEND_API_KEY`/`RESEND_FROM` are configured (Resend takes precedence over SMTP when an API key is set).
 
 ## Layout
 
@@ -53,9 +54,9 @@ The API reads secrets from the environment; never commit them.
 | Variable | Purpose |
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection string. Required for authentication. |
-| `RESEND_API_KEY` | Resend sending API key. |
-| `RESEND_FROM` | Verified sender, for example `Social App <noreply@your-domain>` or `onboarding@resend.dev` for testing. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional TLS SMTP fallback when Resend is not configured. |
+| `RESEND_API_KEY` | Optional Resend sending API key. When set, Resend is used instead of SMTP. |
+| `RESEND_FROM` | Verified Resend sender, for example `Social App <noreply@your-domain>`. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | TLS SMTP delivery when Resend is not configured (production uses DNSExit: `relay.dnsexit.com`, port `587`, sender `Social App <noreply@isolate.work.gd>`). |
 | `LISTEN_ADDR` | API listen address (default `:8080`). |
 | `MIGRATIONS_DIR` | Migration directory (default `migrations`; container image uses `/app/migrations`). |
 | `TRUST_PROXY` | Set to `1` only behind a reverse proxy that manages `X-Forwarded-For` (enabled in the production image). |
@@ -92,7 +93,7 @@ DATABASE_URL='postgres:///social_app?sslmode=disable' go run ./cmd/api
 
 ## Backend deployment
 
-Build locally with `docker build -t social-app-api .`. The container runs as an unprivileged user and applies migrations from `/app/migrations` at startup. Configure `DATABASE_URL`, `RESEND_API_KEY`, and `RESEND_FROM` through the deployment platform's encrypted secret store. Never commit `deploy.env` or API keys.
+Build locally with `docker build -t social-app-api .`. The container runs as an unprivileged user and applies migrations from `/app/migrations` at startup. Configure `DATABASE_URL` plus either the `SMTP_*` variables or `RESEND_API_KEY`/`RESEND_FROM` through the deployment platform's encrypted secret store. Never commit `deploy.env`, SMTP passwords, or API keys.
 
 PostgreSQL integration tests execute `TRUNCATE ... CASCADE` and therefore must only run against an isolated disposable database:
 
