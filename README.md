@@ -14,11 +14,12 @@ Authentication and the social core are implemented:
 - Argon2id password hashing, hashed opaque tokens, database-backed rate limits, and SMTP/Resend delivery
 - Automatic profiles (default username `user_<16 hex>`), editable username, display name, and bio
 - Idempotent follow/unfollow and follower/following/post counts
+- User search by username or display name, ranked by exact username, username prefix, display-name prefix, then substring
 - Posts with one JPEG/PNG image (up to 5 MB, validated dimensions) plus a caption of up to 2,200 characters
 - Idempotent post likes, like/comment counts on every post, and comments (1–1,000 characters) with keyset pagination and owner-only deletion
 - Following feed (self plus followed accounts) ordered newest first with keyset cursor pagination
 - Private Altare U3 media bucket with short-lived presigned image URLs
-- Flutter Cupertino flows for signup, verification, reset, login, home feed, create post, likes, comments, profiles, follow/unfollow, profile editing, post deletion, active sessions, and secure token storage
+- Flutter Cupertino flows for signup, verification, reset, login, home feed, Discover user search, create post, likes, comments, profiles, follow/unfollow, profile editing, post deletion, active sessions, and secure token storage
 - Automatic Flutter access-token renewal and startup session restoration
 
 Validation passes with `go test ./...`, `go vet ./...`, `flutter analyze`, and `flutter test`. PostgreSQL integration tests pass against a disposable PostgreSQL 18 instance with `TEST_DATABASE_URL` set.
@@ -34,6 +35,7 @@ All social endpoints require `Authorization: Bearer <access_token>`:
 | `GET` | `/v1/profiles/{username}` | Profile and relationship state |
 | `POST` / `DELETE` | `/v1/profiles/{username}/follow` | Follow or unfollow (idempotent, `204`) |
 | `GET` | `/v1/profiles/{username}/posts?limit=&cursor=` | A user's posts |
+| `GET` | `/v1/search/users?q=&limit=&cursor=` | Search users by username or display name (1–50 character query) |
 | `GET` | `/v1/feed?limit=&cursor=` | Self + followed accounts feed |
 | `POST` | `/v1/posts` | Create a post from `multipart/form-data` with `image` and optional `caption` |
 | `DELETE` | `/v1/posts/{id}` | Delete an owned post and its media |
@@ -42,7 +44,7 @@ All social endpoints require `Authorization: Bearer <access_token>`:
 | `POST` | `/v1/posts/{id}/comments` | Add a comment (`{"body": "..."}`, 1–1,000 characters) |
 | `DELETE` | `/v1/comments/{id}` | Delete an owned comment |
 
-Page size defaults to 20 (maximum 50). Feed and profile post cursors are opaque keyset tokens ordered by `(created_at, id)` descending; comment cursors run ascending. Post responses include `like_count`, `comment_count`, and the viewer's `liked` flag.
+Page size defaults to 20 (maximum 50). Feed and profile post cursors are opaque keyset tokens ordered by `(created_at, id)` descending; comment cursors run ascending. Post responses include `like_count`, `comment_count`, and the viewer's `liked` flag. User search returns profiles with `is_following` and `is_me`, ordered by rank then username; its cursor is opaque over `(rank, username)`. Search treats `%` and `_` as literal characters. Errors use `invalid_query` for an empty or overlong query and `invalid_cursor` for a malformed search cursor.
 
 ## Live API
 

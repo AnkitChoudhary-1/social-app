@@ -33,6 +33,20 @@ class UserProfile {
         isMe: json['is_me'] == true,
         createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
       );
+
+  UserProfile copyWith({bool? isFollowing, int? followerCount, int? followingCount}) =>
+      UserProfile(
+        userId: userId,
+        username: username,
+        displayName: displayName,
+        bio: bio,
+        followerCount: followerCount ?? this.followerCount,
+        followingCount: followingCount ?? this.followingCount,
+        postCount: postCount,
+        isFollowing: isFollowing ?? this.isFollowing,
+        isMe: isMe,
+        createdAt: createdAt,
+      );
 }
 
 class PostItem {
@@ -148,6 +162,21 @@ class PostPage {
       );
 }
 
+class UserSearchPage {
+  final List<UserProfile> users;
+  final String? nextCursor;
+
+  const UserSearchPage({required this.users, this.nextCursor});
+
+  factory UserSearchPage.fromJson(Map<String, dynamic> json) => UserSearchPage(
+        users: ((json['users'] as List?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(UserProfile.fromJson)
+            .toList(),
+        nextCursor: json['next_cursor'] as String?,
+      );
+}
+
 class SocialApi {
   final AuthApi auth;
   SocialApi(this.auth);
@@ -240,6 +269,14 @@ class SocialApi {
     return CommentPage.fromJson(_expect(response, 200));
   }
 
+  Future<UserSearchPage> searchUsers(String query, {String? cursor}) async {
+    final uri = Uri(
+        path: '/v1/search/users',
+        queryParameters: {'q': query, if (cursor != null) 'cursor': cursor});
+    final response = await auth.authorizedRequest('GET', uri.toString());
+    return UserSearchPage.fromJson(_expect(response, 200));
+  }
+
   Future<CommentItem> addComment(String postId, String body) async {
     final response = await auth.authorizedRequest(
         'POST', '/v1/posts/${Uri.encodeComponent(postId)}/comments',
@@ -282,6 +319,8 @@ class SocialApi {
         return 'Caption must be 2,200 characters or fewer.';
       case 'invalid_comment':
         return 'Comment must be 1–1,000 characters.';
+      case 'invalid_query':
+        return 'Search for 1–50 characters.';
       case 'image_too_large':
         return 'Choose an image under 5 MB.';
       case 'invalid_image':

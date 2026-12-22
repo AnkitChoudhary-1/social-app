@@ -20,6 +20,7 @@ const (
 	MaxCommentRunes = 1000
 	MaxDisplayRunes = 60
 	MaxBioRunes     = 300
+	MaxQueryRunes   = 50
 )
 
 var (
@@ -34,6 +35,7 @@ var (
 	ErrInvalidBio         = errors.New("invalid bio")
 	ErrInvalidCaption     = errors.New("invalid caption")
 	ErrInvalidComment     = errors.New("invalid comment")
+	ErrInvalidQuery       = errors.New("invalid query")
 	ErrInvalidImage       = errors.New("invalid image")
 	ErrImageTooLarge      = errors.New("image too large")
 )
@@ -77,6 +79,15 @@ func ValidateComment(raw string) (string, error) {
 	count := utf8.RuneCountInString(value)
 	if count < 1 || count > MaxCommentRunes {
 		return "", ErrInvalidComment
+	}
+	return value, nil
+}
+
+func ValidateSearchQuery(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	count := utf8.RuneCountInString(value)
+	if count < 1 || count > MaxQueryRunes {
+		return "", ErrInvalidQuery
 	}
 	return value, nil
 }

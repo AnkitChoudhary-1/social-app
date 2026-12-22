@@ -2,6 +2,7 @@ package social
 
 import (
 	"bytes"
+	"encoding/base64"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -10,6 +11,10 @@ import (
 	"testing"
 	"time"
 )
+
+func base64Raw(value string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(value))
+}
 
 func samplePNG(t *testing.T) []byte {
 	t.Helper()
@@ -76,6 +81,32 @@ func TestValidation(t *testing.T) {
 	for _, value := range []string{"", " \n\t ", strings.Repeat("c", MaxCommentRunes+1)} {
 		if _, err := ValidateComment(value); err != ErrInvalidComment {
 			t.Fatalf("comment %q error = %v", value, err)
+		}
+	}
+	if query, err := ValidateSearchQuery("  Ali  "); err != nil || query != "Ali" {
+		t.Fatalf("search query = %q, %v", query, err)
+	}
+	for _, value := range []string{"", " \t ", strings.Repeat("q", MaxQueryRunes+1)} {
+		if _, err := ValidateSearchQuery(value); err != ErrInvalidQuery {
+			t.Fatalf("search query %q error = %v", value[:min(len(value), 8)], err)
+		}
+	}
+	if cursor, err := decodeSearchCursor(encodeSearchCursor(2, "alice_1")); err != nil || cursor.Rank != 2 || cursor.Username != "alice_1" {
+		t.Fatalf("search cursor = %+v, %v", cursor, err)
+	}
+	if cursor, err := decodeSearchCursor(""); err != nil || cursor != nil {
+		t.Fatalf("empty search cursor = %+v, %v", cursor, err)
+	}
+	for _, value := range []string{
+		"bad",
+		encodeSearchCursor(4, "alice_1"),
+		encodeSearchCursor(1, "Bad Name"),
+		base64Raw("search|1abc|alice_1"),
+		base64Raw("search|1"),
+		base64Raw("other|1|alice_1"),
+	} {
+		if _, err := decodeSearchCursor(value); err != ErrInvalidCursor {
+			t.Fatalf("invalid search cursor %q error = %v", value, err)
 		}
 	}
 }

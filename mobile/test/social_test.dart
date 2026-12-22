@@ -9,6 +9,7 @@ import 'package:social_app/core/session_store.dart';
 import 'package:social_app/core/social_api.dart';
 import 'package:social_app/features/social/comments_screen.dart';
 import 'package:social_app/features/social/create_post_screen.dart';
+import 'package:social_app/features/social/discover_screen.dart';
 import 'package:social_app/features/social/feed_screen.dart';
 import 'package:social_app/features/social/profile_screen.dart';
 
@@ -316,6 +317,88 @@ void main() {
     Navigator.of(t.element(find.byType(CommentsScreen))).pop();
     await t.pumpAndSettle();
     expect(find.text('1'), findsOneWidget);
+  });
+
+  testWidgets('discover searches users and follows them', (t) async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    final calls = <http.Request>[];
+    var following = false;
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        calls.add(r);
+        final path = r.url.path;
+        if (path == '/v1/search/users') {
+          return http.Response(
+              jsonEncode({
+                'users': [
+                  {
+                    'user_id': 'other',
+                    'username': 'alice_1',
+                    'display_name': 'Alice',
+                    'bio': 'Hello',
+                    'follower_count': following ? 1 : 0,
+                    'following_count': 0,
+                    'post_count': 0,
+                    'is_following': following,
+                    'is_me': false,
+                  },
+                  {
+                    'user_id': 'me',
+                    'username': 'me_user',
+                    'display_name': 'Me',
+                    'bio': '',
+                    'follower_count': 0,
+                    'following_count': 0,
+                    'post_count': 0,
+                    'is_following': false,
+                    'is_me': true,
+                  },
+                ],
+                'next_cursor': '',
+              }),
+              200);
+        }
+        if (path == '/v1/profiles/alice_1/follow' && r.method == 'POST') {
+          following = true;
+          return http.Response('', 204);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+    var followChanges = 0;
+    await t.pumpWidget(CupertinoApp(
+      home: DiscoverScreen(
+        api: api,
+        onSessionExpired: () {},
+        onFollowChanged: () => followChanges++,
+      ),
+    ));
+    await t.pumpAndSettle();
+    expect(find.text('Find people to follow'), findsOneWidget);
+
+    await t.enterText(find.byKey(const ValueKey('discover-search')), 'ali');
+    await t.pump(const Duration(milliseconds: 400));
+    await t.pumpAndSettle();
+    final searchCall =
+        calls.lastWhere((r) => r.url.path == '/v1/search/users');
+    expect(searchCall.url.queryParameters['q'], 'ali');
+    expect(find.text('@alice_1'), findsOneWidget);
+    expect(find.byKey(const ValueKey('discover-follow-alice_1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('discover-follow-me_user')), findsNothing);
+
+    await t.tap(find.byKey(const ValueKey('discover-follow-alice_1')));
+    await t.pumpAndSettle();
+    expect(find.text('Following'), findsOneWidget);
+    expect(find.text('1 follower'), findsOneWidget);
+    expect(
+        calls.any((r) =>
+            r.method == 'POST' && r.url.path == '/v1/profiles/alice_1/follow'),
+        isTrue);
+    expect(followChanges, 1);
   });
 
   testWidgets('create post picks an image and shares it', (t) async {

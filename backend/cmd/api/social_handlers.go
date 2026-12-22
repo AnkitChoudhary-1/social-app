@@ -63,6 +63,8 @@ func (s *server) writeSocialError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "invalid_caption")
 	case errors.Is(err, social.ErrInvalidComment):
 		writeError(w, http.StatusBadRequest, "invalid_comment")
+	case errors.Is(err, social.ErrInvalidQuery):
+		writeError(w, http.StatusBadRequest, "invalid_query")
 	case errors.Is(err, social.ErrInvalidImage):
 		writeError(w, http.StatusBadRequest, "invalid_image")
 	case errors.Is(err, social.ErrImageTooLarge):
@@ -382,4 +384,27 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) searchUsers(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "search-user", userID, 600, 15*time.Minute) {
+		return
+	}
+	limit, cursor, err := parsePageQuery(r)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	page, err := s.social.SearchUsers(ctx, userID, r.URL.Query().Get("q"), cursor, limit)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }

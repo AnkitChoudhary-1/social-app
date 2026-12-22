@@ -153,6 +153,73 @@ func TestSocialCorePostgres(t *testing.T) {
 		t.Fatalf("missing profile error = %v", err)
 	}
 
+	// User search: ranking, case-insensitive matching, keyset pagination, literal wildcards.
+	carolID := signupUser("carol@example.com")
+	carolUsername := "alicia"
+	if _, err = svc.UpdateProfile(ctx, carolID, ProfileUpdate{Username: &carolUsername}); err != nil {
+		t.Fatal(err)
+	}
+	daveID := signupUser("dave@example.com")
+	daveUsername := "dave_1"
+	daveDisplayName := "Alice Fan"
+	if _, err = svc.UpdateProfile(ctx, daveID, ProfileUpdate{Username: &daveUsername, DisplayName: &daveDisplayName}); err != nil {
+		t.Fatal(err)
+	}
+	searchFirst, err := svc.SearchUsers(ctx, bobID, "  ALI  ", "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(searchFirst.Users) != 1 || searchFirst.Users[0].Username != "alice_1" || searchFirst.Users[0].IsFollowing || searchFirst.Users[0].IsMe || searchFirst.Users[0].FollowerCount != 0 || searchFirst.NextCursor == "" {
+		t.Fatalf("first search page = %+v", searchFirst)
+	}
+	aliceSearch, err := svc.SearchUsers(ctx, aliceID, "bob", "", 20)
+	if err != nil || len(aliceSearch.Users) != 1 || aliceSearch.Users[0].Username != "bob_1" || !aliceSearch.Users[0].IsFollowing || aliceSearch.Users[0].FollowerCount != 1 {
+		t.Fatalf("alice search for bob = %+v, %v", aliceSearch, err)
+	}
+	searchSecond, err := svc.SearchUsers(ctx, bobID, "ali", searchFirst.NextCursor, 1)
+	if err != nil || len(searchSecond.Users) != 1 || searchSecond.Users[0].Username != "alicia" || searchSecond.Users[0].IsFollowing || searchSecond.NextCursor == "" {
+		t.Fatalf("second search page = %+v, %v", searchSecond, err)
+	}
+	searchThird, err := svc.SearchUsers(ctx, bobID, "ali", searchSecond.NextCursor, 1)
+	if err != nil || len(searchThird.Users) != 1 || searchThird.Users[0].Username != "dave_1" || searchThird.Users[0].DisplayName != daveDisplayName || searchThird.NextCursor != "" {
+		t.Fatalf("third search page = %+v, %v", searchThird, err)
+	}
+	selfSearch, err := svc.SearchUsers(ctx, carolID, "ali", "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawCarol bool
+	for _, user := range selfSearch.Users {
+		if user.Username == "alicia" && !user.IsMe {
+			t.Fatalf("carol search self = %+v", user)
+		}
+		if user.Username == "alicia" && user.IsMe {
+			sawCarol = true
+		}
+	}
+	if !sawCarol {
+		t.Fatalf("carol search results = %+v", selfSearch.Users)
+	}
+	wildcard, err := svc.SearchUsers(ctx, bobID, "%", "", 20)
+	if err != nil || len(wildcard.Users) != 0 || wildcard.Users == nil {
+		t.Fatalf("wildcard search = %+v, %v", wildcard, err)
+	}
+	noMatch, err := svc.SearchUsers(ctx, bobID, "nobody_here", "", 20)
+	if err != nil || len(noMatch.Users) != 0 || noMatch.NextCursor != "" {
+		t.Fatalf("no-match search = %+v, %v", noMatch, err)
+	}
+	for _, query := range []string{"", "   ", strings.Repeat("q", MaxQueryRunes+1)} {
+		if _, err = svc.SearchUsers(ctx, bobID, query, "", 20); err != ErrInvalidQuery {
+			t.Fatalf("invalid query %q error = %v", query[:min(len(query), 8)], err)
+		}
+	}
+	if _, err = svc.SearchUsers(ctx, bobID, "ali", "bad-cursor", 20); err != ErrInvalidCursor {
+		t.Fatalf("bad search cursor error = %v", err)
+	}
+	if _, err = svc.SearchUsers(ctx, bobID, "ali", "", 51); err != ErrInvalidLimit {
+		t.Fatalf("bad search limit error = %v", err)
+	}
+
 	pngData := samplePNG(t)
 	first, err := svc.CreatePost(ctx, aliceID, "  first post  ", pngData)
 	if err != nil {

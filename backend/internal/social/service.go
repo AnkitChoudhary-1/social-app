@@ -88,9 +88,47 @@ type CommentPage struct {
 	NextCursor string    `json:"next_cursor,omitempty"`
 }
 
+type UserPage struct {
+	Users      []Profile `json:"users"`
+	NextCursor string    `json:"next_cursor,omitempty"`
+}
+
 type pageCursor struct {
 	CreatedAt time.Time
 	ID        string
+}
+
+type searchCursor struct {
+	Rank     int
+	Username string
+}
+
+func encodeSearchCursor(rank int, username string) string {
+	raw := fmt.Sprintf("search|%d|%s", rank, username)
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func decodeSearchCursor(raw string) (*searchCursor, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, ErrInvalidCursor
+	}
+	parts := strings.SplitN(string(decoded), "|", 3)
+	if len(parts) != 3 || parts[0] != "search" || !usernamePattern.MatchString(parts[2]) {
+		return nil, ErrInvalidCursor
+	}
+	var rank int
+	if _, err := fmt.Sscanf(parts[1], "%d", &rank); err != nil || rank < 0 || rank > 3 {
+		return nil, ErrInvalidCursor
+	}
+	// Sscanf accepts trailing junk such as "1abc"; require an exact integer token.
+	if fmt.Sprintf("%d", rank) != parts[1] {
+		return nil, ErrInvalidCursor
+	}
+	return &searchCursor{Rank: rank, Username: parts[2]}, nil
 }
 
 func encodeCursor(createdAt time.Time, id string) string {
@@ -629,4 +667,80 @@ func (s *Service) DeleteComment(ctx context.Context, userID, commentID string) e
 		return ErrNotFound
 	}
 	return nil
+}
+
+// SearchUsers matches active profiles by username or display name, ranked
+// exact username, username prefix, display-name prefix, then substring.
+func (s *Service) SearchUsers(ctx context.Context, viewerID, rawQuery, rawCursor string, limit int) (UserPage, error) {
+	if limit < 1 || limit > MaxPageSize {
+		return UserPage{}, ErrInvalidLimit
+	}
+	query, err := ValidateSearchQuery(rawQuery)
+	if err != nil {
+		return UserPage{}, err
+	}
+	cursor, err := decodeSearchCursor(rawCursor)
+	if err != nil {
+		return UserPage{}, err
+	}
+	var cursorRank, cursorUsername any
+	if cursor != nil {
+		cursorRank, cursorUsername = cursor.Rank, cursor.Username
+	}
+	// position() keeps % and _ literal so search input cannot act as a wildcard.
+	rows, err := s.DB.Query(ctx, `
+WITH matched AS (
+  SELECT p.user_id, p.username, p.display_name, p.bio, p.created_at,
+    (SELECT count(*) FROM follows f WHERE f.following_id = p.user_id) AS follower_count,
+    (SELECT count(*) FROM follows f WHERE f.follower_id = p.user_id) AS following_count,
+    (SELECT count(*) FROM posts po WHERE po.user_id = p.user_id) AS post_count,
+    EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = $4 AND f.following_id = p.user_id) AS is_following,
+    CASE
+      WHEN lower(p.username) = lower($1) THEN 0
+      WHEN position(lower($1) in lower(p.username)) = 1 THEN 1
+      WHEN position(lower($1) in lower(p.display_name)) = 1 THEN 2
+      ELSE 3
+    END AS rank
+  FROM profiles p
+  JOIN users u ON u.id = p.user_id AND u.status = 'active'
+  WHERE position(lower($1) in lower(p.username)) > 0
+     OR position(lower($1) in lower(p.display_name)) > 0
+)
+SELECT user_id, username, display_name, bio, created_at,
+  follower_count, following_count, post_count, is_following, rank
+FROM matched
+WHERE ($2::int IS NULL OR (rank, lower(username)) > ($2::int, lower($3::text)))
+ORDER BY rank ASC, lower(username) ASC
+LIMIT $5`, query, cursorRank, cursorUsername, viewerID, limit+1)
+	if err != nil {
+		return UserPage{}, err
+	}
+	defer rows.Close()
+	users := make([]Profile, 0, limit)
+	var lastRank int
+	var lastUsername string
+	hasMore := false
+	for rows.Next() {
+		if len(users) == limit {
+			hasMore = true
+			break
+		}
+		var profile Profile
+		var rank int
+		if err := rows.Scan(&profile.UserID, &profile.Username, &profile.DisplayName, &profile.Bio, &profile.CreatedAt,
+			&profile.FollowerCount, &profile.FollowingCount, &profile.PostCount, &profile.IsFollowing, &rank); err != nil {
+			return UserPage{}, err
+		}
+		profile.IsMe = profile.UserID == viewerID
+		users = append(users, profile)
+		lastRank, lastUsername = rank, profile.Username
+	}
+	if err := rows.Err(); err != nil {
+		return UserPage{}, err
+	}
+	page := UserPage{Users: users}
+	if hasMore {
+		page.NextCursor = encodeSearchCursor(lastRank, lastUsername)
+	}
+	return page, nil
 }

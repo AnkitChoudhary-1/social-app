@@ -115,6 +115,7 @@ func main() {
 	mux.HandleFunc("POST /v1/profiles/{username}/follow", s.follow)
 	mux.HandleFunc("DELETE /v1/profiles/{username}/follow", s.unfollow)
 	mux.HandleFunc("GET /v1/profiles/{username}/posts", s.userPosts)
+	mux.HandleFunc("GET /v1/search/users", s.searchUsers)
 	addr := os.Getenv("LISTEN_ADDR")
 	if addr == "" {
 		addr = ":8080"

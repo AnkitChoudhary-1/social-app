@@ -3,6 +3,7 @@ import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import '../auth/auth_screen.dart';
 import 'create_post_screen.dart';
+import 'discover_screen.dart';
 import 'feed_screen.dart';
 import 'profile_screen.dart';
 
@@ -49,6 +50,8 @@ class _HomeShellState extends State<HomeShell> {
       tabBar: CupertinoTabBar(items: const [
         BottomNavigationBarItem(icon: Icon(CupertinoIcons.home), label: 'Feed'),
         BottomNavigationBarItem(
+            icon: Icon(CupertinoIcons.search), label: 'Discover'),
+        BottomNavigationBarItem(
             icon: Icon(CupertinoIcons.add_circled), label: 'Create'),
         BottomNavigationBarItem(
             icon: Icon(CupertinoIcons.person), label: 'Profile'),
@@ -62,6 +65,15 @@ class _HomeShellState extends State<HomeShell> {
               refreshSignal: feedVersion,
             );
           case 1:
+            return DiscoverScreen(
+              api: social,
+              onSessionExpired: _leaveToAuth,
+              onFollowChanged: () {
+                feedVersion.value++;
+                profileVersion.value++;
+              },
+            );
+          case 2:
             return CreatePostScreen(
               api: social,
               onPosted: _onPosted,
