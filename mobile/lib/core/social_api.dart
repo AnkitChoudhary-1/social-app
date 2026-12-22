@@ -3,9 +3,9 @@ import 'package:http/http.dart' as http;
 import 'auth_api.dart';
 
 class UserProfile {
-  final String userId, username, displayName, bio;
+  final String userId, username, displayName, bio, avatarUrl;
   final int followerCount, followingCount, postCount;
-  final bool isFollowing, isMe;
+  final bool isFollowing, isBlocked, isMe;
   final DateTime? createdAt;
 
   const UserProfile({
@@ -13,10 +13,12 @@ class UserProfile {
     required this.username,
     required this.displayName,
     required this.bio,
+    this.avatarUrl = '',
     required this.followerCount,
     required this.followingCount,
     required this.postCount,
     required this.isFollowing,
+    this.isBlocked = false,
     required this.isMe,
     this.createdAt,
   });
@@ -26,24 +28,34 @@ class UserProfile {
         username: json['username'] as String? ?? '',
         displayName: json['display_name'] as String? ?? '',
         bio: json['bio'] as String? ?? '',
+        avatarUrl: json['avatar_url'] as String? ?? '',
         followerCount: (json['follower_count'] as num?)?.toInt() ?? 0,
         followingCount: (json['following_count'] as num?)?.toInt() ?? 0,
         postCount: (json['post_count'] as num?)?.toInt() ?? 0,
         isFollowing: json['is_following'] == true,
+        isBlocked: json['is_blocked'] == true,
         isMe: json['is_me'] == true,
         createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
       );
 
-  UserProfile copyWith({bool? isFollowing, int? followerCount, int? followingCount}) =>
+  UserProfile copyWith({
+    bool? isFollowing,
+    bool? isBlocked,
+    String? avatarUrl,
+    int? followerCount,
+    int? followingCount,
+  }) =>
       UserProfile(
         userId: userId,
         username: username,
         displayName: displayName,
         bio: bio,
+        avatarUrl: avatarUrl ?? this.avatarUrl,
         followerCount: followerCount ?? this.followerCount,
         followingCount: followingCount ?? this.followingCount,
         postCount: postCount,
         isFollowing: isFollowing ?? this.isFollowing,
+        isBlocked: isBlocked ?? this.isBlocked,
         isMe: isMe,
         createdAt: createdAt,
       );
@@ -51,10 +63,10 @@ class UserProfile {
 
 class PostItem {
   final String id, caption, imageUrl;
-  final String authorUserId, authorUsername, authorDisplayName;
+  final String authorUserId, authorUsername, authorDisplayName, authorAvatarUrl;
   final DateTime? createdAt;
   final int likeCount, commentCount;
-  final bool liked;
+  final bool liked, bookmarked;
 
   const PostItem({
     required this.id,
@@ -63,10 +75,12 @@ class PostItem {
     required this.authorUserId,
     required this.authorUsername,
     required this.authorDisplayName,
+    this.authorAvatarUrl = '',
     this.createdAt,
     this.likeCount = 0,
     this.commentCount = 0,
     this.liked = false,
+    this.bookmarked = false,
   });
 
   factory PostItem.fromJson(Map<String, dynamic> json) {
@@ -78,14 +92,21 @@ class PostItem {
       authorUserId: author['user_id'] as String? ?? '',
       authorUsername: author['username'] as String? ?? '',
       authorDisplayName: author['display_name'] as String? ?? '',
+      authorAvatarUrl: author['avatar_url'] as String? ?? '',
       createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
       likeCount: (json['like_count'] as num?)?.toInt() ?? 0,
       commentCount: (json['comment_count'] as num?)?.toInt() ?? 0,
       liked: json['liked'] == true,
+      bookmarked: json['bookmarked'] == true,
     );
   }
 
-  PostItem copyWith({int? likeCount, int? commentCount, bool? liked}) =>
+  PostItem copyWith({
+    int? likeCount,
+    int? commentCount,
+    bool? liked,
+    bool? bookmarked,
+  }) =>
       PostItem(
         id: id,
         caption: caption,
@@ -93,10 +114,12 @@ class PostItem {
         authorUserId: authorUserId,
         authorUsername: authorUsername,
         authorDisplayName: authorDisplayName,
+        authorAvatarUrl: authorAvatarUrl,
         createdAt: createdAt,
         likeCount: likeCount ?? this.likeCount,
         commentCount: commentCount ?? this.commentCount,
         liked: liked ?? this.liked,
+        bookmarked: bookmarked ?? this.bookmarked,
       );
 }
 
@@ -386,6 +409,83 @@ class SocialApi {
     _expect(response, 204);
   }
 
+  Future<UserProfile> uploadAvatar({
+    required List<int> imageBytes,
+    required String filename,
+  }) async {
+    final response = await auth.authorizedMultipart('/v1/me/avatar',
+        method: 'PUT',
+        fields: const {},
+        fileField: 'image',
+        fileBytes: imageBytes,
+        filename: filename);
+    return UserProfile.fromJson(_expect(response, 200));
+  }
+
+  Future<UserProfile> deleteAvatar() async {
+    final response = await auth.authorizedRequest('DELETE', '/v1/me/avatar');
+    return UserProfile.fromJson(_expect(response, 200));
+  }
+
+  Future<void> block(String username) async {
+    final response = await auth.authorizedRequest(
+        'POST', '/v1/profiles/${Uri.encodeComponent(username.trim())}/block');
+    _expect(response, 204);
+  }
+
+  Future<void> unblock(String username) async {
+    final response = await auth.authorizedRequest('DELETE',
+        '/v1/profiles/${Uri.encodeComponent(username.trim())}/block');
+    _expect(response, 204);
+  }
+
+  Future<UserSearchPage> followers(String username, {String? cursor}) =>
+      _followList(
+          '/v1/profiles/${Uri.encodeComponent(username.trim())}/followers',
+          cursor: cursor);
+
+  Future<UserSearchPage> following(String username, {String? cursor}) =>
+      _followList(
+          '/v1/profiles/${Uri.encodeComponent(username.trim())}/following',
+          cursor: cursor);
+
+  Future<UserSearchPage> _followList(String path, {String? cursor}) async {
+    final uri = Uri(
+        path: path,
+        queryParameters: cursor == null ? null : {'cursor': cursor});
+    final response = await auth.authorizedRequest('GET', uri.toString());
+    return UserSearchPage.fromJson(_expect(response, 200));
+  }
+
+  Future<void> bookmarkPost(String id) async {
+    final response = await auth.authorizedRequest(
+        'POST', '/v1/posts/${Uri.encodeComponent(id)}/bookmark');
+    _expect(response, 204);
+  }
+
+  Future<void> unbookmarkPost(String id) async {
+    final response = await auth.authorizedRequest(
+        'DELETE', '/v1/posts/${Uri.encodeComponent(id)}/bookmark');
+    _expect(response, 204);
+  }
+
+  Future<PostPage> bookmarks({String? cursor}) =>
+      _posts('/v1/bookmarks', cursor: cursor);
+
+  Future<void> report({
+    required String targetType,
+    required String targetId,
+    required String reason,
+  }) async {
+    final response = await auth.authorizedRequest('POST', '/v1/reports',
+        bodyBytes: utf8.encode(jsonEncode({
+          'target_type': targetType,
+          'target_id': targetId,
+          'reason': reason,
+        })));
+    _expect(response, 201);
+  }
+
   Map<String, dynamic> _expect(http.Response response, int status) {
     if (response.statusCode == status) {
       if (status == 204) return const {};
@@ -427,6 +527,10 @@ class SocialApi {
         return 'Photo uploads are not available right now.';
       case 'cannot_follow_self':
         return 'You cannot follow yourself.';
+      case 'cannot_block_self':
+        return 'You cannot block yourself.';
+      case 'invalid_report':
+        return 'Enter a reason between 1 and 500 characters.';
       case 'not_found':
         return 'That profile or post was not found.';
       default:

@@ -185,6 +185,30 @@ class _FeedScreenState extends State<FeedScreen> {
     }
   }
 
+  Future<void> _toggleBookmark(PostItem post) async {
+    final wasSaved = post.bookmarked;
+    _replacePost(post.copyWith(bookmarked: !wasSaved));
+    try {
+      if (wasSaved) {
+        await widget.api.unbookmarkPost(post.id);
+      } else {
+        await widget.api.bookmarkPost(post.id);
+      }
+    } on SessionExpired {
+      _replacePost(post);
+      if (mounted) widget.onSessionExpired();
+    } on AuthException catch (e) {
+      _replacePost(post);
+      if (mounted) setState(() => notice = e.message);
+    } on SocialException catch (e) {
+      _replacePost(post);
+      if (mounted) setState(() => notice = e.message);
+    } catch (_) {
+      _replacePost(post);
+      if (mounted) setState(() => notice = 'Could not update saved state.');
+    }
+  }
+
   void _replacePost(PostItem post) {
     if (!mounted) return;
     final index = posts.indexWhere((item) => item.id == post.id);
@@ -306,6 +330,7 @@ class _FeedScreenState extends State<FeedScreen> {
                     post: posts[index],
                     onOpenProfile: _openProfile,
                     onToggleLike: _toggleLike,
+                    onToggleBookmark: _toggleBookmark,
                     onOpenComments: _openComments,
                   ),
                   childCount: posts.length,
@@ -336,11 +361,13 @@ class PostCard extends StatelessWidget {
     required this.post,
     required this.onOpenProfile,
     required this.onToggleLike,
+    this.onToggleBookmark,
     required this.onOpenComments,
   });
   final PostItem post;
   final ValueChanged<String> onOpenProfile;
   final ValueChanged<PostItem> onToggleLike;
+  final ValueChanged<PostItem>? onToggleBookmark;
   final ValueChanged<PostItem> onOpenComments;
 
   @override
@@ -364,7 +391,10 @@ class PostCard extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
               child: Row(
                 children: [
-                  UserAvatar(username: post.authorUsername),
+                  UserAvatar(
+                    username: post.authorUsername,
+                    avatarUrl: post.authorAvatarUrl,
+                  ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
@@ -432,6 +462,19 @@ class PostCard extends StatelessWidget {
                   semanticsLabel: 'Comments',
                   onTap: () => onOpenComments(post),
                 ),
+                const Spacer(),
+                if (onToggleBookmark != null)
+                  _PostAction(
+                    key: ValueKey('bookmark-${post.id}'),
+                    icon: post.bookmarked
+                        ? CupertinoIcons.bookmark_fill
+                        : CupertinoIcons.bookmark,
+                    color: CupertinoColors.label.resolveFrom(context),
+                    label: '',
+                    semanticsLabel:
+                        post.bookmarked ? 'Remove bookmark' : 'Save post',
+                    onTap: () => onToggleBookmark!(post),
+                  ),
               ],
             ),
           ),

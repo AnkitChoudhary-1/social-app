@@ -1,7 +1,10 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
+import 'bookmarks_screen.dart';
 import 'comments_screen.dart';
+import 'follow_list_screen.dart';
 import 'sessions_screen.dart';
 import 'user_avatar.dart';
 
@@ -177,6 +180,124 @@ class _ProfileScreenState extends State<ProfileScreen> {
             api: widget.api.auth, onSignedOut: widget.onSessionExpired)));
   }
 
+  Future<void> _openBookmarks() async {
+    await Navigator.of(context).push(CupertinoPageRoute(
+        builder: (_) => BookmarksScreen(
+            api: widget.api, onSessionExpired: widget.onSessionExpired)));
+  }
+
+  Future<void> _openFollowList(FollowListKind kind) async {
+    final current = profile;
+    if (current == null) return;
+    await Navigator.of(context).push(CupertinoPageRoute(
+        builder: (_) => FollowListScreen(
+            api: widget.api,
+            username: current.username,
+            kind: kind,
+            onSessionExpired: widget.onSessionExpired)));
+    if (mounted) _load();
+  }
+
+  Future<void> _toggleBlock() async {
+    final current = profile;
+    if (current == null || busy) return;
+    final confirmed = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(current.isBlocked
+            ? 'Unblock @${current.username}?'
+            : 'Block @${current.username}?'),
+        content: current.isBlocked
+            ? null
+            : const Text('You will no longer see each other’s posts or profile.'),
+        actions: [
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          CupertinoDialogAction(
+            isDestructiveAction: !current.isBlocked,
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(current.isBlocked ? 'Unblock' : 'Block'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      busy = true;
+      notice = '';
+    });
+    try {
+      if (current.isBlocked) {
+        await widget.api.unblock(current.username);
+      } else {
+        await widget.api.block(current.username);
+      }
+      final updated = await widget.api.profile(current.username);
+      if (mounted) setState(() => profile = updated);
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } on AuthException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } on SocialException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } catch (_) {
+      if (mounted) setState(() => notice = 'Could not update block status.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _reportUser() async {
+    final current = profile;
+    if (current == null || busy) return;
+    final controller = TextEditingController();
+    final reason = await showCupertinoDialog<String>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text('Report @${current.username}'),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: CupertinoTextField(
+            controller: controller,
+            placeholder: 'Reason for report',
+            maxLines: 3,
+          ),
+        ),
+        actions: [
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          CupertinoDialogAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Submit'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (reason == null || reason.isEmpty || !mounted) return;
+    try {
+      await widget.api.report(
+        targetType: 'user',
+        targetId: current.userId,
+        reason: reason,
+      );
+      if (mounted) setState(() => notice = 'Report submitted.');
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } on AuthException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } on SocialException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } catch (_) {
+      if (mounted) setState(() => notice = 'Could not submit report.');
+    }
+  }
+
   Future<void> _signOut() async {
     final yes = await showCupertinoDialog<bool>(
         context: context,
@@ -332,7 +453,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             Row(
                               children: [
                                 UserAvatar(
-                                    username: current.username, radius: 34),
+                                    username: current.username,
+                                    avatarUrl: current.avatarUrl,
+                                    radius: 34),
                                 const SizedBox(width: 16),
                                 Expanded(
                                   child: Column(
@@ -364,8 +487,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               mainAxisAlignment: MainAxisAlignment.spaceAround,
                               children: [
                                 _Stat(current.postCount, 'Posts'),
-                                _Stat(current.followerCount, 'Followers'),
-                                _Stat(current.followingCount, 'Following'),
+                                _Stat(
+                                  current.followerCount,
+                                  'Followers',
+                                  onTap: () =>
+                                      _openFollowList(FollowListKind.followers),
+                                ),
+                                _Stat(
+                                  current.followingCount,
+                                  'Following',
+                                  onTap: () =>
+                                      _openFollowList(FollowListKind.following),
+                                ),
                               ],
                             ),
                             const SizedBox(height: 16),
@@ -376,6 +509,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               ),
                               const SizedBox(height: 8),
                               CupertinoButton(
+                                onPressed: _openBookmarks,
+                                child: const Text('Saved posts'),
+                              ),
+                              CupertinoButton(
                                 onPressed: _openSessions,
                                 child: const Text('Active sessions'),
                               ),
@@ -383,18 +520,42 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 onPressed: _signOut,
                                 child: const Text('Sign out'),
                               ),
-                            ] else
+                            ] else ...[
                               SizedBox(
                                 width: double.infinity,
                                 child: CupertinoButton.filled(
-                                  onPressed: busy ? null : _toggleFollow,
+                                  onPressed: busy || current.isBlocked
+                                      ? null
+                                      : _toggleFollow,
                                   child: busy
                                       ? const CupertinoActivityIndicator()
-                                      : Text(current.isFollowing
-                                          ? 'Following'
-                                          : 'Follow'),
+                                      : Text(current.isBlocked
+                                          ? 'Blocked'
+                                          : current.isFollowing
+                                              ? 'Following'
+                                              : 'Follow'),
                                 ),
                               ),
+                              const SizedBox(height: 4),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  CupertinoButton(
+                                    onPressed: busy ? null : _toggleBlock,
+                                    child: Text(
+                                      current.isBlocked ? 'Unblock' : 'Block',
+                                      style: TextStyle(
+                                          color: CupertinoColors.systemRed
+                                              .resolveFrom(context)),
+                                    ),
+                                  ),
+                                  CupertinoButton(
+                                    onPressed: busy ? null : _reportUser,
+                                    child: const Text('Report'),
+                                  ),
+                                ],
+                              ),
+                            ],
                             if (notice.isNotEmpty)
                               Padding(
                                 padding: const EdgeInsets.only(top: 8),
@@ -462,21 +623,32 @@ class _ProfileScreenState extends State<ProfileScreen> {
 }
 
 class _Stat extends StatelessWidget {
-  const _Stat(this.value, this.label);
+  const _Stat(this.value, this.label, {this.onTap});
   final int value;
   final String label;
+  final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) => Column(
-        children: [
-          Text('$value',
-              style:
-                  const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-          Text(label,
-              style: TextStyle(
-                  color: CupertinoColors.secondaryLabel.resolveFrom(context))),
-        ],
-      );
+  Widget build(BuildContext context) {
+    final content = Column(
+      children: [
+        Text('$value',
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+        Text(label,
+            style: TextStyle(
+                color: CupertinoColors.secondaryLabel.resolveFrom(context))),
+      ],
+    );
+    if (onTap == null) return content;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: content,
+      ),
+    );
+  }
 }
 
 class EditProfileScreen extends StatefulWidget {
@@ -495,6 +667,7 @@ class EditProfileScreen extends StatefulWidget {
 
 class _EditProfileScreenState extends State<EditProfileScreen> {
   late final TextEditingController username, displayName, bio;
+  late String avatarUrl;
   bool busy = false;
   String notice = '';
 
@@ -504,6 +677,59 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     username = TextEditingController(text: widget.initial.username);
     displayName = TextEditingController(text: widget.initial.displayName);
     bio = TextEditingController(text: widget.initial.bio);
+    avatarUrl = widget.initial.avatarUrl;
+  }
+
+  Future<void> _changeAvatar() async {
+    if (busy) return;
+    try {
+      final file = await ImagePicker().pickImage(
+          source: ImageSource.gallery,
+          maxWidth: 800,
+          maxHeight: 800,
+          imageQuality: 85);
+      if (file == null || !mounted) return;
+      final bytes = await file.readAsBytes();
+      setState(() {
+        busy = true;
+        notice = '';
+      });
+      final updated = await widget.api.uploadAvatar(
+        imageBytes: bytes,
+        filename: file.name.isEmpty ? 'avatar.jpg' : file.name,
+      );
+      if (mounted) setState(() => avatarUrl = updated.avatarUrl);
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } on AuthException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } on SocialException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } catch (_) {
+      if (mounted) setState(() => notice = 'Could not update photo.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _removeAvatar() async {
+    if (busy || avatarUrl.isEmpty) return;
+    setState(() {
+      busy = true;
+      notice = '';
+    });
+    try {
+      await widget.api.deleteAvatar();
+      if (mounted) setState(() => avatarUrl = '');
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } on SocialException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } catch (_) {
+      if (mounted) setState(() => notice = 'Could not remove photo.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   @override
@@ -566,6 +792,33 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            Center(
+              child: Column(
+                children: [
+                  UserAvatar(
+                    username: widget.initial.username,
+                    avatarUrl: avatarUrl,
+                    radius: 40,
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      CupertinoButton(
+                        onPressed: busy ? null : _changeAvatar,
+                        child: const Text('Change photo'),
+                      ),
+                      if (avatarUrl.isNotEmpty)
+                        CupertinoButton(
+                          onPressed: busy ? null : _removeAvatar,
+                          child: const Text('Remove'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
             const Text('Username'),
             const SizedBox(height: 6),
             CupertinoTextField(

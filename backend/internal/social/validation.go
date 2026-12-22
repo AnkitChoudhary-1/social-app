@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"image"
-	_ "image/jpeg"
-	_ "image/png"
+	"image/jpeg"
+	"image/png"
 	"net/http"
 	"regexp"
 	"strings"
@@ -21,12 +21,14 @@ const (
 	MaxDisplayRunes = 60
 	MaxBioRunes     = 300
 	MaxQueryRunes   = 50
+	MaxReportRunes  = 500
 )
 
 var (
 	ErrNotFound           = errors.New("not found")
 	ErrUsernameTaken      = errors.New("username taken")
 	ErrCannotFollowSelf   = errors.New("cannot follow self")
+	ErrCannotBlockSelf    = errors.New("cannot block self")
 	ErrMediaNotConfigured = errors.New("media not configured")
 	ErrInvalidCursor      = errors.New("invalid cursor")
 	ErrInvalidLimit       = errors.New("invalid limit")
@@ -36,6 +38,7 @@ var (
 	ErrInvalidCaption     = errors.New("invalid caption")
 	ErrInvalidComment     = errors.New("invalid comment")
 	ErrInvalidQuery       = errors.New("invalid query")
+	ErrInvalidReport      = errors.New("invalid report")
 	ErrInvalidImage       = errors.New("invalid image")
 	ErrImageTooLarge      = errors.New("image too large")
 )
@@ -92,14 +95,35 @@ func ValidateSearchQuery(raw string) (string, error) {
 	return value, nil
 }
 
+func ValidateReport(targetType, rawReason string) (string, string, error) {
+	kind := strings.ToLower(strings.TrimSpace(targetType))
+	if kind != "user" && kind != "post" && kind != "comment" {
+		return "", "", ErrInvalidReport
+	}
+	reason := strings.TrimSpace(rawReason)
+	count := utf8.RuneCountInString(reason)
+	if count < 1 || count > MaxReportRunes {
+		return "", "", ErrInvalidReport
+	}
+	return kind, reason, nil
+}
+
 // ValidateImage accepts only JPEG and PNG payloads, verifies the header by
 // decoding the image configuration, and limits dimensions to prevent abuse.
 func ValidateImage(data []byte) (extension, contentType string, err error) {
+	extension, contentType, _, err = ValidateAndSanitizeImage(data)
+	return extension, contentType, err
+}
+
+// ValidateAndSanitizeImage validates the image header and dimensions, performs
+// a full decode to reject truncated/corrupt payloads, and re-encodes the image
+// without EXIF/GPS/text metadata before storage.
+func ValidateAndSanitizeImage(data []byte) (extension, contentType string, sanitized []byte, err error) {
 	if len(data) == 0 {
-		return "", "", ErrInvalidImage
+		return "", "", nil, ErrInvalidImage
 	}
 	if len(data) > MaxImageBytes {
-		return "", "", ErrImageTooLarge
+		return "", "", nil, ErrImageTooLarge
 	}
 	contentType = http.DetectContentType(data)
 	switch contentType {
@@ -108,17 +132,30 @@ func ValidateImage(data []byte) (extension, contentType string, err error) {
 	case "image/png":
 		extension = "png"
 	default:
-		return "", "", ErrInvalidImage
+		return "", "", nil, ErrInvalidImage
 	}
 	config, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || config.Width <= 0 || config.Height <= 0 || config.Width > maxImageSide || config.Height > maxImageSide {
-		return "", "", ErrInvalidImage
+		return "", "", nil, ErrInvalidImage
 	}
 	if int64(config.Width)*int64(config.Height) > maxImagePixels {
-		return "", "", ErrInvalidImage
+		return "", "", nil, ErrInvalidImage
 	}
 	if (contentType == "image/jpeg" && format != "jpeg") || (contentType == "image/png" && format != "png") {
-		return "", "", ErrInvalidImage
+		return "", "", nil, ErrInvalidImage
 	}
-	return extension, contentType, nil
+	decoded, decodedFormat, err := image.Decode(bytes.NewReader(data))
+	if err != nil || decodedFormat != format {
+		return "", "", nil, ErrInvalidImage
+	}
+	var buf bytes.Buffer
+	if format == "jpeg" {
+		err = jpeg.Encode(&buf, decoded, &jpeg.Options{Quality: 88})
+	} else {
+		err = png.Encode(&buf, decoded)
+	}
+	if err != nil {
+		return "", "", nil, ErrInvalidImage
+	}
+	return extension, contentType, buf.Bytes(), nil
 }

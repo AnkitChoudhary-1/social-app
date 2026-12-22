@@ -50,6 +50,10 @@ func (s *server) writeSocialError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "username_taken")
 	case errors.Is(err, social.ErrCannotFollowSelf):
 		writeError(w, http.StatusBadRequest, "cannot_follow_self")
+	case errors.Is(err, social.ErrCannotBlockSelf):
+		writeError(w, http.StatusBadRequest, "cannot_block_self")
+	case errors.Is(err, social.ErrInvalidReport):
+		writeError(w, http.StatusBadRequest, "invalid_report")
 	case errors.Is(err, social.ErrMediaNotConfigured):
 		writeError(w, http.StatusServiceUnavailable, "media_not_configured")
 	case errors.Is(err, social.ErrInvalidCursor):
@@ -522,4 +526,230 @@ func (s *server) markNotificationsRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) uploadAvatar(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if s.social.Media == nil {
+		writeError(w, http.StatusServiceUnavailable, "media_not_configured")
+		return
+	}
+	if !s.allowBucket(w, r, "profile-user", userID, 30, 15*time.Minute) {
+		return
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/form-data" {
+		writeError(w, http.StatusUnsupportedMediaType, "multipart_required")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, int64(social.MaxImageBytes)+(128<<10))
+	if err := r.ParseMultipartForm(1 << 20); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "image_too_large")
+		} else {
+			writeError(w, http.StatusBadRequest, "invalid_request")
+		}
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	file, _, err := r.FormFile("image")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "image_required")
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, social.MaxImageBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if len(data) > social.MaxImageBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "image_too_large")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	profile, err := s.social.SetAvatar(ctx, userID, data)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, profile)
+}
+
+func (s *server) deleteAvatar(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "profile-user", userID, 30, 15*time.Minute) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	profile, err := s.social.RemoveAvatar(ctx, userID)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, profile)
+}
+
+func (s *server) blockUser(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "block-user", userID, 60, 15*time.Minute) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	if err := s.social.Block(ctx, userID, r.PathValue("username")); err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) unblockUser(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "block-user", userID, 60, 15*time.Minute) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	if err := s.social.Unblock(ctx, userID, r.PathValue("username")); err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) followers(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	limit, cursor, err := parsePageQuery(r)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	page, err := s.social.Followers(ctx, userID, r.PathValue("username"), cursor, limit)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (s *server) following(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	limit, cursor, err := parsePageQuery(r)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	page, err := s.social.Following(ctx, userID, r.PathValue("username"), cursor, limit)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (s *server) bookmarkPost(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "bookmark-user", userID, 300, 15*time.Minute) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	if err := s.social.BookmarkPost(ctx, userID, r.PathValue("id")); err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) unbookmarkPost(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "bookmark-user", userID, 300, 15*time.Minute) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	if err := s.social.UnbookmarkPost(ctx, userID, r.PathValue("id")); err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) bookmarks(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	limit, cursor, err := parsePageQuery(r)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	page, err := s.social.Bookmarks(ctx, userID, cursor, limit)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (s *server) createReport(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "report-user", userID, 30, 15*time.Minute) {
+		return
+	}
+	var input struct {
+		TargetType string `json:"target_type"`
+		TargetID   string `json:"target_id"`
+		Reason     string `json:"reason"`
+	}
+	if !decodeJSONBody(w, r, &input) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	if err := s.social.CreateReport(ctx, userID, input.TargetType, input.TargetID, input.Reason); err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"status": "reported"})
 }

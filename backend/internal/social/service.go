@@ -38,10 +38,12 @@ type Profile struct {
 	Username       string    `json:"username"`
 	DisplayName    string    `json:"display_name"`
 	Bio            string    `json:"bio"`
+	AvatarURL      string    `json:"avatar_url,omitempty"`
 	FollowerCount  int64     `json:"follower_count"`
 	FollowingCount int64     `json:"following_count"`
 	PostCount      int64     `json:"post_count"`
 	IsFollowing    bool      `json:"is_following"`
+	IsBlocked      bool      `json:"is_blocked"`
 	IsMe           bool      `json:"is_me"`
 	CreatedAt      time.Time `json:"created_at"`
 }
@@ -56,6 +58,7 @@ type Author struct {
 	UserID      string `json:"user_id"`
 	Username    string `json:"username"`
 	DisplayName string `json:"display_name"`
+	AvatarURL   string `json:"avatar_url,omitempty"`
 }
 
 type Post struct {
@@ -67,6 +70,7 @@ type Post struct {
 	LikeCount    int64     `json:"like_count"`
 	CommentCount int64     `json:"comment_count"`
 	Liked        bool      `json:"liked"`
+	Bookmarked   bool      `json:"bookmarked"`
 }
 
 type PostPage struct {
@@ -202,24 +206,46 @@ func newObjectKey(extension string) (string, error) {
 	return "posts/" + hex.EncodeToString(raw) + "." + extension, nil
 }
 
+func newAvatarKey(extension string) (string, error) {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return "avatars/" + hex.EncodeToString(raw) + "." + extension, nil
+}
+
+func (s *Service) avatarURL(key string) (string, error) {
+	if key == "" || s.Media == nil {
+		return "", nil
+	}
+	return s.Media.URL(key)
+}
+
 func (s *Service) Profile(ctx context.Context, viewerID, username string) (Profile, error) {
 	username = strings.ToLower(strings.TrimSpace(username))
 	var profile Profile
+	var avatarKey string
 	err := s.DB.QueryRow(ctx, `
-SELECT p.user_id, p.username, p.display_name, p.bio, p.created_at,
+SELECT p.user_id, p.username, p.display_name, p.bio, p.avatar_key, p.created_at,
   (SELECT count(*) FROM follows f WHERE f.following_id = p.user_id),
   (SELECT count(*) FROM follows f WHERE f.follower_id = p.user_id),
   (SELECT count(*) FROM posts po WHERE po.user_id = p.user_id),
-  EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id)
+  EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id),
+  EXISTS(SELECT 1 FROM user_blocks b WHERE b.blocker_id = $1 AND b.blocked_id = p.user_id)
 FROM profiles p
 JOIN users u ON u.id = p.user_id AND u.status = 'active'
-WHERE p.username = $2`, viewerID, username).Scan(
-		&profile.UserID, &profile.Username, &profile.DisplayName, &profile.Bio, &profile.CreatedAt,
-		&profile.FollowerCount, &profile.FollowingCount, &profile.PostCount, &profile.IsFollowing,
+WHERE p.username = $2
+  AND NOT EXISTS(SELECT 1 FROM user_blocks b WHERE b.blocker_id = p.user_id AND b.blocked_id = $1)`, viewerID, username).Scan(
+		&profile.UserID, &profile.Username, &profile.DisplayName, &profile.Bio, &avatarKey, &profile.CreatedAt,
+		&profile.FollowerCount, &profile.FollowingCount, &profile.PostCount, &profile.IsFollowing, &profile.IsBlocked,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Profile{}, ErrNotFound
 	}
+	if err != nil {
+		return Profile{}, err
+	}
+	profile.AvatarURL, err = s.avatarURL(avatarKey)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -229,8 +255,9 @@ WHERE p.username = $2`, viewerID, username).Scan(
 
 func (s *Service) Me(ctx context.Context, userID string) (Profile, error) {
 	var profile Profile
+	var avatarKey string
 	err := s.DB.QueryRow(ctx, `
-SELECT p.user_id, p.username, p.display_name, p.bio, p.created_at,
+SELECT p.user_id, p.username, p.display_name, p.bio, p.avatar_key, p.created_at,
   (SELECT count(*) FROM follows f WHERE f.following_id = p.user_id),
   (SELECT count(*) FROM follows f WHERE f.follower_id = p.user_id),
   (SELECT count(*) FROM posts po WHERE po.user_id = p.user_id),
@@ -238,7 +265,7 @@ SELECT p.user_id, p.username, p.display_name, p.bio, p.created_at,
 FROM profiles p
 JOIN users u ON u.id = p.user_id AND u.status = 'active'
 WHERE p.user_id = $1`, userID).Scan(
-		&profile.UserID, &profile.Username, &profile.DisplayName, &profile.Bio, &profile.CreatedAt,
+		&profile.UserID, &profile.Username, &profile.DisplayName, &profile.Bio, &avatarKey, &profile.CreatedAt,
 		&profile.FollowerCount, &profile.FollowingCount, &profile.PostCount, &profile.IsFollowing,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -247,46 +274,118 @@ WHERE p.user_id = $1`, userID).Scan(
 	if err != nil {
 		return Profile{}, err
 	}
+	profile.AvatarURL, err = s.avatarURL(avatarKey)
+	if err != nil {
+		return Profile{}, err
+	}
 	profile.IsMe = true
 	return profile, nil
 }
 
-func (s *Service) UpdateProfile(ctx context.Context, userID string, update ProfileUpdate) (Profile, error) {
-	var username, displayName, bio string
-	err := s.DB.QueryRow(ctx, `SELECT username, display_name, bio FROM profiles WHERE user_id = $1`, userID).
-		Scan(&username, &displayName, &bio)
+func (s *Service) SetAvatar(ctx context.Context, userID string, image []byte) (Profile, error) {
+	if s.Media == nil {
+		return Profile{}, ErrMediaNotConfigured
+	}
+	extension, contentType, sanitized, err := ValidateAndSanitizeImage(image)
+	if err != nil {
+		return Profile{}, err
+	}
+	key, err := newAvatarKey(extension)
+	if err != nil {
+		return Profile{}, err
+	}
+	if err = s.Media.Put(ctx, key, contentType, sanitized); err != nil {
+		return Profile{}, err
+	}
+	var oldKey string
+	err = s.DB.QueryRow(ctx, `
+WITH prev AS (SELECT avatar_key FROM profiles WHERE user_id = $1 FOR UPDATE)
+UPDATE profiles SET avatar_key = $2, updated_at = now()
+FROM prev
+WHERE profiles.user_id = $1
+RETURNING prev.avatar_key`, userID, key).Scan(&oldKey)
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.Media.Delete(cleanupCtx, key)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Profile{}, ErrNotFound
+		}
+		return Profile{}, err
+	}
+	if oldKey != "" && oldKey != key {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if deleteErr := s.Media.Delete(cleanupCtx, oldKey); deleteErr != nil && s.Log != nil {
+			s.Log.Error("old avatar cleanup failed", "error", deleteErr)
+		}
+	}
+	return s.Me(ctx, userID)
+}
+
+func (s *Service) RemoveAvatar(ctx context.Context, userID string) (Profile, error) {
+	var oldKey string
+	err := s.DB.QueryRow(ctx, `
+WITH prev AS (SELECT avatar_key FROM profiles WHERE user_id = $1 FOR UPDATE)
+UPDATE profiles SET avatar_key = '', updated_at = now()
+FROM prev
+WHERE profiles.user_id = $1
+RETURNING prev.avatar_key`, userID).Scan(&oldKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Profile{}, ErrNotFound
 	}
 	if err != nil {
 		return Profile{}, err
 	}
+	if oldKey != "" && s.Media != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if deleteErr := s.Media.Delete(cleanupCtx, oldKey); deleteErr != nil && s.Log != nil {
+			s.Log.Error("avatar cleanup failed", "error", deleteErr)
+		}
+	}
+	return s.Me(ctx, userID)
+}
+
+func (s *Service) UpdateProfile(ctx context.Context, userID string, update ProfileUpdate) (Profile, error) {
+	var username, displayName, bio *string
 	if update.Username != nil {
-		username, err = NormalizeUsername(*update.Username)
+		value, err := NormalizeUsername(*update.Username)
 		if err != nil {
 			return Profile{}, err
 		}
+		username = &value
 	}
 	if update.DisplayName != nil {
-		displayName, err = ValidateDisplayName(*update.DisplayName)
+		value, err := ValidateDisplayName(*update.DisplayName)
 		if err != nil {
 			return Profile{}, err
 		}
+		displayName = &value
 	}
 	if update.Bio != nil {
-		bio, err = ValidateBio(*update.Bio)
+		value, err := ValidateBio(*update.Bio)
 		if err != nil {
 			return Profile{}, err
 		}
+		bio = &value
 	}
-	_, err = s.DB.Exec(ctx, `UPDATE profiles SET username = $1, display_name = $2, bio = $3, updated_at = now() WHERE user_id = $4`,
-		username, displayName, bio, userID)
+	tag, err := s.DB.Exec(ctx, `
+UPDATE profiles
+SET username = COALESCE($2, username),
+    display_name = COALESCE($3, display_name),
+    bio = COALESCE($4, bio),
+    updated_at = now()
+WHERE user_id = $1`, userID, username, displayName, bio)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			return Profile{}, ErrUsernameTaken
 		}
 		return Profile{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return Profile{}, ErrNotFound
 	}
 	return s.Me(ctx, userID)
 }
@@ -316,6 +415,13 @@ func (s *Service) Follow(ctx context.Context, viewerID, username string) error {
 	if target == viewerID {
 		return ErrCannotFollowSelf
 	}
+	var blocked bool
+	if err = s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM user_blocks WHERE (blocker_id = $1 AND blocked_id = $2) OR (blocker_id = $2 AND blocked_id = $1))`, viewerID, target).Scan(&blocked); err != nil {
+		return err
+	}
+	if blocked {
+		return ErrNotFound
+	}
 	_, err = s.DB.Exec(ctx, `
 WITH followed AS (
   INSERT INTO follows(follower_id, following_id) VALUES($1, $2)
@@ -329,6 +435,130 @@ WITH followed AS (
 )
 SELECT count(*) FROM followed`, viewerID, target)
 	return err
+}
+
+func (s *Service) Block(ctx context.Context, viewerID, username string) error {
+	target, err := s.targetUserID(ctx, username)
+	if err != nil {
+		return err
+	}
+	if target == viewerID {
+		return ErrCannotBlockSelf
+	}
+	_, err = s.DB.Exec(ctx, `
+WITH blocked AS (
+  INSERT INTO user_blocks(blocker_id, blocked_id) VALUES($1, $2)
+  ON CONFLICT (blocker_id, blocked_id) DO NOTHING
+), unfollowed AS (
+  DELETE FROM follows
+  WHERE (follower_id = $1 AND following_id = $2) OR (follower_id = $2 AND following_id = $1)
+), cleaned AS (
+  DELETE FROM notifications
+  WHERE (actor_id = $1 AND recipient_id = $2) OR (actor_id = $2 AND recipient_id = $1)
+)
+SELECT 1`, viewerID, target)
+	return err
+}
+
+func (s *Service) Unblock(ctx context.Context, viewerID, username string) error {
+	target, err := s.targetUserID(ctx, username)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(ctx, `DELETE FROM user_blocks WHERE blocker_id = $1 AND blocked_id = $2`, viewerID, target)
+	return err
+}
+
+func (s *Service) CreateReport(ctx context.Context, reporterID, targetType, targetID, reason string) error {
+	kind, reason, err := ValidateReport(targetType, reason)
+	if err != nil {
+		return err
+	}
+	if !validUUID(targetID) {
+		return ErrNotFound
+	}
+	_, err = s.DB.Exec(ctx, `INSERT INTO reports(reporter_id, target_type, target_id, reason) VALUES($1, $2, $3, $4)`, reporterID, kind, targetID, reason)
+	return err
+}
+
+func (s *Service) Followers(ctx context.Context, viewerID, username, rawCursor string, limit int) (UserPage, error) {
+	return s.followList(ctx, viewerID, username, rawCursor, limit, true)
+}
+
+func (s *Service) Following(ctx context.Context, viewerID, username, rawCursor string, limit int) (UserPage, error) {
+	return s.followList(ctx, viewerID, username, rawCursor, limit, false)
+}
+
+func (s *Service) followList(ctx context.Context, viewerID, username, rawCursor string, limit int, followers bool) (UserPage, error) {
+	if limit < 1 || limit > MaxPageSize {
+		return UserPage{}, ErrInvalidLimit
+	}
+	target, err := s.targetUserID(ctx, username)
+	if err != nil {
+		return UserPage{}, err
+	}
+	cursor, err := decodeCursor(rawCursor)
+	if err != nil {
+		return UserPage{}, err
+	}
+	var cursorTime, cursorID any
+	if cursor != nil {
+		cursorTime, cursorID = cursor.CreatedAt, cursor.ID
+	}
+	joinCond := "f.follower_id = p.user_id WHERE f.following_id = $1"
+	if !followers {
+		joinCond = "f.following_id = p.user_id WHERE f.follower_id = $1"
+	}
+	rows, err := s.DB.Query(ctx, `
+SELECT p.user_id, p.username, p.display_name, p.bio, p.avatar_key, p.created_at,
+  (SELECT count(*) FROM follows ff WHERE ff.following_id = p.user_id),
+  (SELECT count(*) FROM follows ff WHERE ff.follower_id = p.user_id),
+  (SELECT count(*) FROM posts po WHERE po.user_id = p.user_id),
+  EXISTS(SELECT 1 FROM follows ff WHERE ff.follower_id = $4 AND ff.following_id = p.user_id),
+  f.created_at
+FROM follows f
+JOIN profiles p ON `+joinCond+`
+JOIN users u ON u.id = p.user_id AND u.status = 'active'
+  AND NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id = $4 AND b.blocked_id = p.user_id) OR (b.blocker_id = p.user_id AND b.blocked_id = $4))
+  AND ($2::timestamptz IS NULL OR (f.created_at, p.user_id) < ($2::timestamptz, $3::uuid))
+ORDER BY f.created_at DESC, p.user_id DESC
+LIMIT $5`, target, cursorTime, cursorID, viewerID, limit+1)
+	if err != nil {
+		return UserPage{}, err
+	}
+	defer rows.Close()
+	users := make([]Profile, 0, limit)
+	var lastCreated time.Time
+	var lastID string
+	hasMore := false
+	for rows.Next() {
+		if len(users) == limit {
+			hasMore = true
+			break
+		}
+		var profile Profile
+		var avatarKey string
+		var followedAt time.Time
+		if err := rows.Scan(&profile.UserID, &profile.Username, &profile.DisplayName, &profile.Bio, &avatarKey, &profile.CreatedAt,
+			&profile.FollowerCount, &profile.FollowingCount, &profile.PostCount, &profile.IsFollowing, &followedAt); err != nil {
+			return UserPage{}, err
+		}
+		profile.AvatarURL, err = s.avatarURL(avatarKey)
+		if err != nil {
+			return UserPage{}, err
+		}
+		profile.IsMe = profile.UserID == viewerID
+		users = append(users, profile)
+		lastCreated, lastID = followedAt, profile.UserID
+	}
+	if err := rows.Err(); err != nil {
+		return UserPage{}, err
+	}
+	page := UserPage{Users: users}
+	if hasMore {
+		page.NextCursor = encodeCursor(lastCreated, lastID)
+	}
+	return page, nil
 }
 
 func (s *Service) Unfollow(ctx context.Context, viewerID, username string) error {
@@ -363,7 +593,7 @@ func (s *Service) CreatePost(ctx context.Context, userID, caption string, image 
 	if err != nil {
 		return Post{}, err
 	}
-	extension, contentType, err := ValidateImage(image)
+	extension, contentType, sanitized, err := ValidateAndSanitizeImage(image)
 	if err != nil {
 		return Post{}, err
 	}
@@ -371,7 +601,7 @@ func (s *Service) CreatePost(ctx context.Context, userID, caption string, image 
 	if err != nil {
 		return Post{}, err
 	}
-	if err = s.Media.Put(ctx, key, contentType, image); err != nil {
+	if err = s.Media.Put(ctx, key, contentType, sanitized); err != nil {
 		return Post{}, err
 	}
 	var post Post
@@ -406,13 +636,41 @@ JOIN profiles p ON p.user_id = i.user_id`, userID, caption, key).Scan(
 func (s *Service) Feed(ctx context.Context, viewerID, rawCursor string, limit int) (PostPage, error) {
 	return s.listPosts(ctx, viewerID, rawCursor, limit, `
 WHERE (p.user_id = $1 OR EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id))
+  AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id = $1 AND b.blocked_id = p.user_id) OR (b.blocker_id = p.user_id AND b.blocked_id = $1))
   AND ($2::timestamptz IS NULL OR (p.created_at, p.id) < ($2::timestamptz, $3::uuid))`)
 }
 
 // Explore returns recent posts from all active users, newest first.
 func (s *Service) Explore(ctx context.Context, viewerID, rawCursor string, limit int) (PostPage, error) {
 	return s.listPosts(ctx, viewerID, rawCursor, limit, `
-WHERE ($2::timestamptz IS NULL OR (p.created_at, p.id) < ($2::timestamptz, $3::uuid))`)
+WHERE NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id = $1 AND b.blocked_id = p.user_id) OR (b.blocker_id = p.user_id AND b.blocked_id = $1))
+  AND ($2::timestamptz IS NULL OR (p.created_at, p.id) < ($2::timestamptz, $3::uuid))`)
+}
+
+func (s *Service) BookmarkPost(ctx context.Context, userID, postID string) error {
+	if !validUUID(postID) {
+		return ErrNotFound
+	}
+	if err := s.postExists(ctx, postID); err != nil {
+		return err
+	}
+	_, err := s.DB.Exec(ctx, `INSERT INTO post_bookmarks(user_id, post_id) VALUES($1, $2) ON CONFLICT (user_id, post_id) DO NOTHING`, userID, postID)
+	return err
+}
+
+func (s *Service) UnbookmarkPost(ctx context.Context, userID, postID string) error {
+	if !validUUID(postID) {
+		return ErrNotFound
+	}
+	_, err := s.DB.Exec(ctx, `DELETE FROM post_bookmarks WHERE user_id = $1 AND post_id = $2`, userID, postID)
+	return err
+}
+
+func (s *Service) Bookmarks(ctx context.Context, viewerID, rawCursor string, limit int) (PostPage, error) {
+	return s.listPosts(ctx, viewerID, rawCursor, limit, `
+WHERE EXISTS (SELECT 1 FROM post_bookmarks bm WHERE bm.user_id = $1 AND bm.post_id = p.id)
+  AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id = $1 AND b.blocked_id = p.user_id) OR (b.blocker_id = p.user_id AND b.blocked_id = $1))
+  AND ($2::timestamptz IS NULL OR (p.created_at, p.id) < ($2::timestamptz, $3::uuid))`)
 }
 
 func (s *Service) listPosts(ctx context.Context, viewerID, rawCursor string, limit int, whereClause string) (PostPage, error) {
@@ -428,10 +686,11 @@ func (s *Service) listPosts(ctx context.Context, viewerID, rawCursor string, lim
 		cursorTime, cursorID = cursor.CreatedAt, cursor.ID
 	}
 	rows, err := s.DB.Query(ctx, `
-SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.display_name,
+SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.display_name, pr.avatar_key,
   (SELECT count(*) FROM post_likes pl WHERE pl.post_id = p.id),
   (SELECT count(*) FROM comments c WHERE c.post_id = p.id),
-  EXISTS (SELECT 1 FROM post_likes pl WHERE pl.post_id = p.id AND pl.user_id = $1)
+  EXISTS (SELECT 1 FROM post_likes pl WHERE pl.post_id = p.id AND pl.user_id = $1),
+  EXISTS (SELECT 1 FROM post_bookmarks bm WHERE bm.post_id = p.id AND bm.user_id = $1)
 FROM posts p
 JOIN profiles pr ON pr.user_id = p.user_id
 JOIN users u ON u.id = p.user_id AND u.status = 'active'`+whereClause+`
@@ -450,11 +709,15 @@ LIMIT $4`, viewerID, cursorTime, cursorID, limit+1)
 			hasMore = true
 			break
 		}
-		post, imageKey, err := scanPost(rows)
+		post, imageKey, avatarKey, err := scanPost(rows)
 		if err != nil {
 			return PostPage{}, err
 		}
 		post.ImageURL, err = s.mediaURL(imageKey)
+		if err != nil {
+			return PostPage{}, err
+		}
+		post.Author.AvatarURL, err = s.avatarURL(avatarKey)
 		if err != nil {
 			return PostPage{}, err
 		}
@@ -471,13 +734,13 @@ LIMIT $4`, viewerID, cursorTime, cursorID, limit+1)
 	return page, nil
 }
 
-func scanPost(rows pgx.Rows) (Post, string, error) {
+func scanPost(rows pgx.Rows) (Post, string, string, error) {
 	var post Post
-	var imageKey string
+	var imageKey, avatarKey string
 	err := rows.Scan(&post.ID, &post.Caption, &imageKey, &post.CreatedAt,
-		&post.Author.UserID, &post.Author.Username, &post.Author.DisplayName,
-		&post.LikeCount, &post.CommentCount, &post.Liked)
-	return post, imageKey, err
+		&post.Author.UserID, &post.Author.Username, &post.Author.DisplayName, &avatarKey,
+		&post.LikeCount, &post.CommentCount, &post.Liked, &post.Bookmarked)
+	return post, imageKey, avatarKey, err
 }
 
 func (s *Service) UserPosts(ctx context.Context, viewerID, username, rawCursor string, limit int) (PostPage, error) {
@@ -497,10 +760,11 @@ func (s *Service) UserPosts(ctx context.Context, viewerID, username, rawCursor s
 		cursorTime, cursorID = cursor.CreatedAt, cursor.ID
 	}
 	rows, err := s.DB.Query(ctx, `
-SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.display_name,
+SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.display_name, pr.avatar_key,
   (SELECT count(*) FROM post_likes pl WHERE pl.post_id = p.id),
   (SELECT count(*) FROM comments c WHERE c.post_id = p.id),
-  EXISTS (SELECT 1 FROM post_likes pl WHERE pl.post_id = p.id AND pl.user_id = $5)
+  EXISTS (SELECT 1 FROM post_likes pl WHERE pl.post_id = p.id AND pl.user_id = $5),
+  EXISTS (SELECT 1 FROM post_bookmarks bm WHERE bm.post_id = p.id AND bm.user_id = $5)
 FROM posts p
 JOIN profiles pr ON pr.user_id = p.user_id
 WHERE p.user_id = $1
@@ -520,11 +784,15 @@ LIMIT $4`, target, cursorTime, cursorID, limit+1, viewerID)
 			hasMore = true
 			break
 		}
-		post, imageKey, err := scanPost(rows)
+		post, imageKey, avatarKey, err := scanPost(rows)
 		if err != nil {
 			return PostPage{}, err
 		}
 		post.ImageURL, err = s.mediaURL(imageKey)
+		if err != nil {
+			return PostPage{}, err
+		}
+		post.Author.AvatarURL, err = s.avatarURL(avatarKey)
 		if err != nil {
 			return PostPage{}, err
 		}
@@ -738,7 +1006,11 @@ func (s *Service) DeleteComment(ctx context.Context, userID, commentID string) e
 	if !validUUID(commentID) {
 		return ErrNotFound
 	}
-	tag, err := s.DB.Exec(ctx, `DELETE FROM comments WHERE id = $1 AND user_id = $2`, commentID, userID)
+	// Both the comment author and the post owner may delete a comment.
+	tag, err := s.DB.Exec(ctx, `
+DELETE FROM comments c
+USING posts p
+WHERE c.id = $1 AND c.post_id = p.id AND (c.user_id = $2 OR p.user_id = $2)`, commentID, userID)
 	if err != nil {
 		return err
 	}
@@ -782,8 +1054,9 @@ WITH matched AS (
     END AS rank
   FROM profiles p
   JOIN users u ON u.id = p.user_id AND u.status = 'active'
-  WHERE position(lower($1) in lower(p.username)) > 0
-     OR position(lower($1) in lower(p.display_name)) > 0
+  WHERE (position(lower($1) in lower(p.username)) > 0
+     OR position(lower($1) in lower(p.display_name)) > 0)
+    AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id = $4 AND b.blocked_id = p.user_id) OR (b.blocker_id = p.user_id AND b.blocked_id = $4))
 )
 SELECT user_id, username, display_name, bio, created_at,
   follower_count, following_count, post_count, is_following, rank
@@ -845,6 +1118,7 @@ SELECT n.id, n.type, n.read_at IS NOT NULL, n.created_at,
   COALESCE(left(c.body, 160), '')
 FROM notifications n
 JOIN profiles ap ON ap.user_id = n.actor_id
+JOIN users au ON au.id = n.actor_id AND au.status = 'active'
 LEFT JOIN posts p ON p.id = n.post_id
 LEFT JOIN comments c ON c.id = n.comment_id
 WHERE n.recipient_id = $1
@@ -896,7 +1170,11 @@ LIMIT $4`, userID, cursorTime, cursorID, limit+1)
 
 func (s *Service) UnreadNotificationCount(ctx context.Context, userID string) (int64, error) {
 	var count int64
-	err := s.DB.QueryRow(ctx, `SELECT count(*) FROM notifications WHERE recipient_id = $1 AND read_at IS NULL`, userID).Scan(&count)
+	err := s.DB.QueryRow(ctx, `
+SELECT count(*)
+FROM notifications n
+JOIN users au ON au.id = n.actor_id AND au.status = 'active'
+WHERE n.recipient_id = $1 AND n.read_at IS NULL`, userID).Scan(&count)
 	return count, err
 }
 

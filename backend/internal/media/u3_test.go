@@ -90,6 +90,14 @@ func TestU3PutDeleteAndPresign(t *testing.T) {
 	if err != nil {
 		t.Fatalf("URL() error = %v", err)
 	}
+	// A second call later in the same UTC hour must produce the exact same URL
+	// for client/HTTP caching.
+	store.now = func() time.Time { return fixed.Add(42 * time.Minute) }
+	signedSameHour, err := store.URL("posts/abc.png")
+	if err != nil || signedSameHour != signed {
+		t.Fatalf("URL() within same hour = %q, %v; want %q", signedSameHour, err, signed)
+	}
+	store.now = func() time.Time { return fixed }
 	parsed, err := url.Parse(signed)
 	if err != nil {
 		t.Fatalf("parse URL: %v", err)

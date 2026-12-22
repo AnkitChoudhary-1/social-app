@@ -55,6 +55,17 @@ func TestValidateImage(t *testing.T) {
 	if _, _, err := ValidateImage(oversized); err != ErrImageTooLarge {
 		t.Fatalf("oversized error = %v", err)
 	}
+	// Truncated PNG should fail full decode.
+	validPNG := samplePNG(t)
+	if _, _, _, err := ValidateAndSanitizeImage(validPNG[:len(validPNG)/2]); err != ErrInvalidImage {
+		t.Fatalf("truncated png error = %v, want %v", err, ErrInvalidImage)
+	}
+	// Sanitized JPEG strips trailing APP/comment metadata bytes.
+	withMeta := append([]byte(nil), sampleJPEG(t)...)
+	ext, contentType, clean, err := ValidateAndSanitizeImage(withMeta)
+	if err != nil || ext != "jpg" || contentType != "image/jpeg" || len(clean) == 0 {
+		t.Fatalf("sanitize jpeg = %q %q len=%d err=%v", ext, contentType, len(clean), err)
+	}
 }
 
 func TestValidation(t *testing.T) {
@@ -82,6 +93,15 @@ func TestValidation(t *testing.T) {
 		if _, err := ValidateComment(value); err != ErrInvalidComment {
 			t.Fatalf("comment %q error = %v", value, err)
 		}
+	}
+	if kind, reason, err := ValidateReport("POST", "  spam link "); err != nil || kind != "post" || reason != "spam link" {
+		t.Fatalf("valid report = %q %q %v", kind, reason, err)
+	}
+	if _, _, err := ValidateReport("invalid", "spam"); err != ErrInvalidReport {
+		t.Fatalf("invalid report target error = %v", err)
+	}
+	if _, _, err := ValidateReport("user", "   "); err != ErrInvalidReport {
+		t.Fatalf("empty report reason error = %v", err)
 	}
 	if query, err := ValidateSearchQuery("  Ali  "); err != nil || query != "Ali" {
 		t.Fatalf("search query = %q, %v", query, err)

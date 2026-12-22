@@ -114,7 +114,9 @@ func (u *U3) URL(key string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("sign media URL: %w", err)
 	}
-	now := u.now().UTC()
+	// Truncate to the UTC hour so repeated feed fetches reuse the same signed
+	// URL for client/HTTP caching while keeping links valid for 23–24 hours.
+	now := u.now().UTC().Truncate(time.Hour)
 	amzDate := now.Format("20060102T150405Z")
 	date := now.Format("20060102")
 	scope := date + "/" + u.region + "/" + u3Service + "/aws4_request"
@@ -201,6 +203,9 @@ func (u *U3) signedRequest(ctx context.Context, method, key, payloadHash string,
 	req.Header.Set("X-Amz-Date", amzDate)
 	if contentType := extraHeaders["content-type"]; contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+	if method == http.MethodPut {
+		req.Header.Set("Cache-Control", "public, max-age=3600")
 	}
 	req.Header.Set("Authorization", u3Algorithm+" Credential="+u.accessKey+"/"+scope+", SignedHeaders="+signedHeaderList+", Signature="+signature)
 	return req, nil

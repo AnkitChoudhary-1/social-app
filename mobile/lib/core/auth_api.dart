@@ -66,13 +66,14 @@ class AuthApi {
   }
 
   Future<http.Response> authorizedMultipart(String path,
-      {required Map<String, String> fields,
+      {String method = 'POST',
+      required Map<String, String> fields,
       required String fileField,
       required List<int> fileBytes,
       required String filename,
       Duration timeout = const Duration(seconds: 30)}) {
     return _authorizedSend((access) {
-      final request = http.MultipartRequest('POST', baseUri.resolve(path))
+      final request = http.MultipartRequest(method, baseUri.resolve(path))
         ..followRedirects = false;
       request.headers['Accept'] = 'application/json';
       if (access != null) request.headers['Authorization'] = 'Bearer $access';
