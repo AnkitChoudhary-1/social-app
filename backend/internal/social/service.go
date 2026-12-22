@@ -404,6 +404,18 @@ JOIN profiles p ON p.user_id = i.user_id`, userID, caption, key).Scan(
 }
 
 func (s *Service) Feed(ctx context.Context, viewerID, rawCursor string, limit int) (PostPage, error) {
+	return s.listPosts(ctx, viewerID, rawCursor, limit, `
+WHERE (p.user_id = $1 OR EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id))
+  AND ($2::timestamptz IS NULL OR (p.created_at, p.id) < ($2::timestamptz, $3::uuid))`)
+}
+
+// Explore returns recent posts from all active users, newest first.
+func (s *Service) Explore(ctx context.Context, viewerID, rawCursor string, limit int) (PostPage, error) {
+	return s.listPosts(ctx, viewerID, rawCursor, limit, `
+WHERE ($2::timestamptz IS NULL OR (p.created_at, p.id) < ($2::timestamptz, $3::uuid))`)
+}
+
+func (s *Service) listPosts(ctx context.Context, viewerID, rawCursor string, limit int, whereClause string) (PostPage, error) {
 	if limit < 1 || limit > MaxPageSize {
 		return PostPage{}, ErrInvalidLimit
 	}
@@ -422,9 +434,7 @@ SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.di
   EXISTS (SELECT 1 FROM post_likes pl WHERE pl.post_id = p.id AND pl.user_id = $1)
 FROM posts p
 JOIN profiles pr ON pr.user_id = p.user_id
-JOIN users u ON u.id = p.user_id AND u.status = 'active'
-WHERE (p.user_id = $1 OR EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id))
-  AND ($2::timestamptz IS NULL OR (p.created_at, p.id) < ($2::timestamptz, $3::uuid))
+JOIN users u ON u.id = p.user_id AND u.status = 'active'`+whereClause+`
 ORDER BY p.created_at DESC, p.id DESC
 LIMIT $4`, viewerID, cursorTime, cursorID, limit+1)
 	if err != nil {

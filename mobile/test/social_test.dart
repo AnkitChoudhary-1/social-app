@@ -571,4 +571,57 @@ void main() {
     expect(unreadChanges.last, 0);
     expect(find.byKey(const ValueKey('notifications-mark-all')), findsNothing);
   });
+
+  testWidgets('feed switches between Following and Explore', (t) async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    final paths = <String>[];
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        paths.add(r.url.path);
+        if (r.url.path == '/v1/feed') {
+          return http.Response(jsonEncode({'posts': []}), 200);
+        }
+        if (r.url.path == '/v1/explore') {
+          return http.Response(
+            jsonEncode({
+              'posts': [
+                {
+                  'id': 'p2',
+                  'caption': 'hello world',
+                  'image_url': 'https://media.test/p2.png',
+                  'created_at': '2026-12-22T10:00:00Z',
+                  'author': {
+                    'user_id': 'u2',
+                    'username': 'bob_1',
+                    'display_name': 'Bob',
+                  },
+                  'like_count': 0,
+                  'comment_count': 0,
+                  'liked': false,
+                }
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+
+    await t.pumpWidget(CupertinoApp(
+      home: FeedScreen(api: api, onSessionExpired: () {}),
+    ));
+    await t.pumpAndSettle();
+    expect(paths, contains('/v1/feed'));
+    expect(find.text('Your feed is empty'), findsOneWidget);
+
+    await t.tap(find.text('Explore'));
+    await t.pumpAndSettle();
+    expect(paths, contains('/v1/explore'));
+    expect(find.textContaining('hello world'), findsOneWidget);
+  });
 }

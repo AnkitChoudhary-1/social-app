@@ -288,6 +288,9 @@ class SocialApi {
 
   Future<PostPage> feed({String? cursor}) => _posts('/v1/feed', cursor: cursor);
 
+  Future<PostPage> explore({String? cursor}) =>
+      _posts('/v1/explore', cursor: cursor);
+
   Future<PostPage> userPosts(String username, {String? cursor}) =>
       _posts('/v1/profiles/${Uri.encodeComponent(username.trim())}/posts',
           cursor: cursor);

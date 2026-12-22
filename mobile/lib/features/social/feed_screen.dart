@@ -20,9 +20,13 @@ class FeedScreen extends StatefulWidget {
   State<FeedScreen> createState() => _FeedScreenState();
 }
 
+enum _FeedScope { following, explore }
+
 class _FeedScreenState extends State<FeedScreen> {
   final search = TextEditingController();
   final scroll = ScrollController();
+  _FeedScope scope = _FeedScope.following;
+  int _loadVersion = 0;
   List<PostItem> posts = [];
   String? nextCursor;
   bool loading = true, loadingMore = false;
@@ -55,11 +59,25 @@ class _FeedScreenState extends State<FeedScreen> {
     }
   }
 
+  Future<PostPage> _fetchPage({String? cursor}) {
+    return scope == _FeedScope.explore
+        ? widget.api.explore(cursor: cursor)
+        : widget.api.feed(cursor: cursor);
+  }
+
+  void _selectScope(_FeedScope? next) {
+    if (next == null || next == scope) return;
+    setState(() => scope = next);
+    _load(clear: true);
+  }
+
   Future<void> _load({bool clear = false}) async {
     if (loading && !clear) return;
+    final version = ++_loadVersion;
     if (mounted) {
       setState(() {
         loading = true;
+        loadingMore = false;
         notice = '';
         if (clear) {
           posts = [];
@@ -68,31 +86,31 @@ class _FeedScreenState extends State<FeedScreen> {
       });
     }
     try {
-      final page = await widget.api.feed();
-      if (!mounted) return;
+      final page = await _fetchPage();
+      if (!mounted || version != _loadVersion) return;
       setState(() {
         posts = page.posts;
         nextCursor = page.nextCursor;
         loading = false;
       });
     } on SessionExpired {
-      if (mounted) widget.onSessionExpired();
+      if (mounted && version == _loadVersion) widget.onSessionExpired();
     } on AuthException catch (e) {
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           notice = e.message;
           loading = false;
         });
       }
     } on SocialException catch (e) {
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           notice = e.message;
           loading = false;
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           notice = 'Could not load your feed. Please try again.';
           loading = false;
@@ -104,24 +122,27 @@ class _FeedScreenState extends State<FeedScreen> {
   Future<void> _loadMore() async {
     final cursor = nextCursor;
     if (cursor == null || loadingMore) return;
+    final version = _loadVersion;
     setState(() => loadingMore = true);
     try {
-      final page = await widget.api.feed(cursor: cursor);
-      if (!mounted) return;
+      final page = await _fetchPage(cursor: cursor);
+      if (!mounted || version != _loadVersion) return;
       setState(() {
         posts = [...posts, ...page.posts];
         nextCursor = page.nextCursor;
       });
     } on SessionExpired {
-      if (mounted) widget.onSessionExpired();
+      if (mounted && version == _loadVersion) widget.onSessionExpired();
     } on AuthException catch (e) {
-      if (mounted) setState(() => notice = e.message);
+      if (mounted && version == _loadVersion) setState(() => notice = e.message);
     } on SocialException catch (e) {
-      if (mounted) setState(() => notice = e.message);
+      if (mounted && version == _loadVersion) setState(() => notice = e.message);
     } catch (_) {
-      if (mounted) setState(() => notice = 'Could not load more posts.');
+      if (mounted && version == _loadVersion) {
+        setState(() => notice = 'Could not load more posts.');
+      }
     } finally {
-      if (mounted) setState(() => loadingMore = false);
+      if (mounted && version == _loadVersion) setState(() => loadingMore = false);
     }
   }
 
@@ -203,11 +224,34 @@ class _FeedScreenState extends State<FeedScreen> {
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-                child: CupertinoSearchTextField(
-                  key: const ValueKey('find-user'),
-                  controller: search,
-                  placeholder: 'Find someone by username',
-                  onSubmitted: _openProfile,
+                child: Column(
+                  children: [
+                    CupertinoSearchTextField(
+                      key: const ValueKey('find-user'),
+                      controller: search,
+                      placeholder: 'Find someone by username',
+                      onSubmitted: _openProfile,
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: CupertinoSlidingSegmentedControl<_FeedScope>(
+                        key: const ValueKey('feed-scope'),
+                        groupValue: scope,
+                        onValueChanged: _selectScope,
+                        children: const {
+                          _FeedScope.following: Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 12),
+                            child: Text('Following'),
+                          ),
+                          _FeedScope.explore: Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 12),
+                            child: Text('Explore'),
+                          ),
+                        },
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -240,7 +284,9 @@ class _FeedScreenState extends State<FeedScreen> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        'Follow people by username above, or share your first photo from the Create tab.',
+                        scope == _FeedScope.explore
+                            ? 'No posts yet. Share the first photo from the Create tab.'
+                            : 'Follow people by username above, switch to Explore, or share your first photo from the Create tab.',
                         textAlign: TextAlign.center,
                         style: TextStyle(color: muted),
                       ),

@@ -267,13 +267,34 @@ func TestSocialCorePostgres(t *testing.T) {
 		t.Fatalf("bad limit error = %v", err)
 	}
 
-	// Bob follows nobody, so Alice's posts are not in Bob's feed.
+	// Bob follows nobody, so Alice's posts are not in Bob's Following feed,
+	// but they do appear in Explore.
 	emptyFeed, err := svc.Feed(ctx, bobID, "", 20)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if emptyFeed.Posts == nil || len(emptyFeed.Posts) != 0 {
 		t.Fatalf("bob feed = %+v", emptyFeed)
+	}
+	exploreFirst, err := svc.Explore(ctx, bobID, "", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exploreFirst.Posts) != 2 || exploreFirst.Posts[0].ID != third.ID || exploreFirst.Posts[1].ID != second.ID || exploreFirst.NextCursor == "" {
+		t.Fatalf("first explore page = %+v", exploreFirst)
+	}
+	exploreSecond, err := svc.Explore(ctx, bobID, exploreFirst.NextCursor, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exploreSecond.Posts) != 1 || exploreSecond.Posts[0].ID != first.ID || exploreSecond.NextCursor != "" {
+		t.Fatalf("second explore page = %+v", exploreSecond)
+	}
+	if _, err = svc.Explore(ctx, bobID, "bad-cursor", 2); err != ErrInvalidCursor {
+		t.Fatalf("bad explore cursor error = %v", err)
+	}
+	if _, err = svc.Explore(ctx, bobID, "", 51); err != ErrInvalidLimit {
+		t.Fatalf("bad explore limit error = %v", err)
 	}
 	if err = svc.Follow(ctx, bobID, "alice_1"); err != nil {
 		t.Fatal(err)

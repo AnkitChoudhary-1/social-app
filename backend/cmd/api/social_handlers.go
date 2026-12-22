@@ -208,6 +208,26 @@ func (s *server) feed(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, page)
 }
 
+func (s *server) explore(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	limit, cursor, err := parsePageQuery(r)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	page, err := s.social.Explore(ctx, userID, cursor, limit)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
 func (s *server) userPosts(w http.ResponseWriter, r *http.Request) {
 	userID, ok := s.requireSocialUser(w, r)
 	if !ok {

@@ -104,6 +104,7 @@ func main() {
 	mux.HandleFunc("GET /v1/me", s.me)
 	mux.HandleFunc("PATCH /v1/me", s.updateMe)
 	mux.HandleFunc("GET /v1/feed", s.feed)
+	mux.HandleFunc("GET /v1/explore", s.explore)
 	mux.HandleFunc("POST /v1/posts", s.createPost)
 	mux.HandleFunc("DELETE /v1/posts/{id}", s.deletePost)
 	mux.HandleFunc("POST /v1/posts/{id}/like", s.likePost)
