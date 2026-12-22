@@ -1,0 +1,417 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/argon2"
+	"social-app/backend/internal/auth"
+	"social-app/backend/internal/db"
+)
+
+const (
+	accessLifetime  = 10 * time.Minute
+	refreshLifetime = 30 * 24 * time.Hour
+)
+
+type server struct {
+	logger *slog.Logger
+	auth   *auth.Service
+	mailer auth.Mailer
+}
+
+type credentials struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+type apiError struct {
+	Error string `json:"error"`
+}
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	s := &server{logger: logger}
+	s.mailer = auth.Mailer{APIKey: os.Getenv("RESEND_API_KEY"), From: os.Getenv("RESEND_FROM"), Host: os.Getenv("SMTP_HOST"), Port: os.Getenv("SMTP_PORT"), Username: os.Getenv("SMTP_USERNAME"), Password: os.Getenv("SMTP_PASSWORD")}
+	if os.Getenv("DATABASE_URL") != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		pool, err := db.Open(ctx)
+		cancel()
+		if err != nil {
+			logger.Error("database unavailable", "error", err)
+			os.Exit(1)
+		}
+		migrationDir := os.Getenv("MIGRATIONS_DIR")
+		if migrationDir == "" {
+			migrationDir = "migrations"
+		}
+		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+		if err = db.Migrate(ctx, pool, migrationDir); err != nil {
+			cancel()
+			pool.Close()
+			logger.Error("migration failed", "error", err)
+			os.Exit(1)
+		}
+		cancel()
+		s.auth = &auth.Service{DB: pool}
+		defer pool.Close()
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.health)
+	mux.HandleFunc("POST /v1/auth/signup", s.signup)
+	mux.HandleFunc("POST /v1/auth/login", s.login)
+	mux.HandleFunc("POST /v1/auth/refresh", s.refresh)
+	mux.HandleFunc("POST /v1/auth/logout", s.logout)
+	mux.HandleFunc("POST /v1/auth/password-reset/request", s.resetRequest)
+	mux.HandleFunc("POST /v1/auth/password-reset/complete", s.resetComplete)
+	mux.HandleFunc("GET /v1/auth/sessions", s.sessions)
+	mux.HandleFunc("DELETE /v1/auth/sessions/{id}", s.revokeSession)
+	mux.HandleFunc("POST /v1/auth/logout-all", s.logoutAll)
+	mux.HandleFunc("POST /v1/auth/verify-email", s.verifyEmail)
+	addr := os.Getenv("LISTEN_ADDR")
+	if addr == "" {
+		addr = ":8080"
+	}
+	server := &http.Server{Addr: addr, Handler: securityHeaders(requestLog(mux, logger)), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	logger.Info("api listening", "addr", addr)
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		logger.Error("server stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func (s *server) health(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *server) signup(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil || !s.mailer.Ready() {
+		writeError(w, http.StatusServiceUnavailable, "authentication_not_configured")
+		return
+	}
+	input, ok := decodeCredentials(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	allowed, err := s.auth.Allow(ctx, rateBucket("signup-ip", r.RemoteAddr), 5, 15*time.Minute)
+	if err != nil || !allowed {
+		writeError(w, http.StatusTooManyRequests, "try_again_later")
+		return
+	}
+	result, err := s.auth.Signup(ctx, input.Email, input.Password)
+	if err != nil {
+		// Duplicate and validation failures use a deliberately generic response.
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "check_email"})
+		return
+	}
+	if err = s.mailer.SendVerification(input.Email, result.VerificationToken); err != nil {
+		s.logger.Error("verification delivery failed")
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "check_email"})
+}
+func (s *server) login(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeError(w, http.StatusServiceUnavailable, "authentication_not_configured")
+		return
+	}
+	input, ok := decodeCredentials(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	ipAllowed, ipErr := s.auth.Allow(ctx, rateBucket("login-ip", r.RemoteAddr), 20, 15*time.Minute)
+	accountAllowed, accountErr := s.auth.Allow(ctx, rateBucket("login-account", input.Email), 10, 15*time.Minute)
+	if ipErr != nil || accountErr != nil || !ipAllowed || !accountAllowed {
+		writeError(w, http.StatusTooManyRequests, "try_again_later")
+		return
+	}
+	result, err := s.auth.Login(ctx, input.Email, input.Password, r.UserAgent(), r.RemoteAddr)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "invalid_credentials")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"access_token": result.AccessToken, "refresh_token": result.RefreshToken, "access_expires_at": result.AccessExpiresAt, "refresh_expires_at": result.RefreshExpiresAt})
+}
+func (s *server) refresh(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeError(w, http.StatusServiceUnavailable, "authentication_not_configured")
+		return
+	}
+	var input struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	if !decodeJSON(w, r, &input) {
+		return
+	}
+	if input.RefreshToken == "" {
+		writeError(w, http.StatusUnauthorized, "invalid_refresh_token")
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	result, err := s.auth.Refresh(ctx, input.RefreshToken, r.UserAgent(), r.RemoteAddr)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "invalid_refresh_token")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"access_token": result.AccessToken, "refresh_token": result.RefreshToken, "access_expires_at": result.AccessExpiresAt, "refresh_expires_at": result.RefreshExpiresAt})
+}
+func (s *server) logout(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeError(w, http.StatusServiceUnavailable, "authentication_not_configured")
+		return
+	}
+	var input struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	if !decodeJSON(w, r, &input) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	if err := s.auth.Logout(ctx, input.RefreshToken); err != nil {
+		writeError(w, 503, "temporarily_unavailable")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+func (s *server) resetRequest(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil || !s.mailer.Ready() {
+		writeError(w, http.StatusServiceUnavailable, "authentication_not_configured")
+		return
+	}
+	var input struct {
+		Email string `json:"email"`
+	}
+	if !decodeJSON(w, r, &input) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	allowed, err := s.auth.Allow(ctx, rateBucket("reset-ip", r.RemoteAddr), 5, 15*time.Minute)
+	if err != nil || !allowed {
+		writeError(w, http.StatusTooManyRequests, "try_again_later")
+		return
+	}
+	token, err := s.auth.RequestPasswordReset(ctx, input.Email)
+	if err == nil && token != "" {
+		if mailErr := s.mailer.SendReset(input.Email, token); mailErr != nil {
+			s.logger.Error("reset delivery failed")
+		}
+	}
+	// Always return the same response for valid request shape, including an
+	// unknown address and delivery failure, to prevent account enumeration.
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "check_email"})
+}
+
+func (s *server) resetComplete(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeError(w, http.StatusServiceUnavailable, "authentication_not_configured")
+		return
+	}
+	var raw struct {
+		Token    string `json:"token"`
+		Password string `json:"password"`
+	}
+	if !decodeJSON(w, r, &raw) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	if err := s.auth.ResetPassword(ctx, raw.Token, raw.Password); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_or_expired_token")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "password_updated"})
+}
+
+func (s *server) sessions(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeError(w, http.StatusServiceUnavailable, "authentication_not_configured")
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	userID, err := s.auth.UserForAccessToken(ctx, bearer(r))
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	items, err := s.auth.Sessions(ctx, userID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "server_error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": items})
+}
+
+func (s *server) revokeSession(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeError(w, http.StatusServiceUnavailable, "authentication_not_configured")
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	userID, err := s.auth.UserForAccessToken(ctx, bearer(r))
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if err = s.auth.RevokeSession(ctx, userID, r.PathValue("id")); err != nil {
+		writeError(w, http.StatusInternalServerError, "server_error")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) logoutAll(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeError(w, http.StatusServiceUnavailable, "authentication_not_configured")
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	userID, err := s.auth.UserForAccessToken(ctx, bearer(r))
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if err = s.auth.LogoutAll(ctx, userID); err != nil {
+		writeError(w, http.StatusInternalServerError, "server_error")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) verifyEmail(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeError(w, http.StatusServiceUnavailable, "authentication_not_configured")
+		return
+	}
+	var input struct {
+		Token string `json:"token"`
+	}
+	if !decodeJSON(w, r, &input) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	if err := s.auth.VerifyEmail(ctx, input.Token); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_or_expired_token")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "verified"})
+}
+
+func (s *server) authPlaceholder(w http.ResponseWriter, r *http.Request, flow string) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
+		return
+	}
+	// The endpoint contract is present while persistence and email delivery are wired in.
+	// Do not accept credentials until the complete transaction is implemented.
+	if flow == "signup" || flow == "login" {
+		var input credentials
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&input); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request")
+			return
+		}
+		if strings.TrimSpace(input.Email) == "" || len(input.Password) < 12 {
+			writeError(w, http.StatusBadRequest, "invalid_credentials")
+			return
+		}
+	}
+	writeError(w, http.StatusNotImplemented, "authentication_not_configured")
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
+		return false
+	}
+	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+		writeError(w, http.StatusUnsupportedMediaType, "json_required")
+		return false
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(target); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return false
+	}
+	return true
+}
+
+func decodeCredentials(w http.ResponseWriter, r *http.Request) (credentials, bool) {
+	var input credentials
+	ok := decodeJSON(w, r, &input)
+	return input, ok
+}
+
+func bearer(r *http.Request) string {
+	value := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(value) > 7 && strings.EqualFold(value[:7], "bearer ") {
+		return strings.TrimSpace(value[7:])
+	}
+	return ""
+}
+
+func rateBucket(kind, value string) string {
+	if host, _, err := net.SplitHostPort(value); err == nil {
+		value = host
+	}
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(value))))
+	return kind + ":" + hex.EncodeToString(sum[:])
+}
+
+func hashPassword(password string, salt []byte) []byte {
+	return argon2.IDKey([]byte(password), salt, 3, 64*1024, 2, 32)
+}
+
+func randomToken(bytes int) (string, error) {
+	raw := make([]byte, bytes)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw), nil
+}
+func contextTimeout(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(r.Context(), 5*time.Second)
+}
+
+func writeError(w http.ResponseWriter, status int, code string) {
+	writeJSON(w, status, apiError{Error: code})
+}
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+func requestLog(next http.Handler, logger *slog.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		next.ServeHTTP(w, r)
+		logger.Info("request", "method", r.Method, "path", r.URL.Path, "duration_ms", time.Since(start).Milliseconds())
+	})
+}

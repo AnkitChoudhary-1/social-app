@@ -1,0 +1,7 @@
+.git
+.github
+mobile
+backend/.env*
+**/*_test.go
+README.md
+docs

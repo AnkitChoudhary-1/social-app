@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+backend/bin/
+mobile/.dart_tool/
+mobile/build/
+mobile/.flutter-plugins*
+mobile/.packages
+mobile/ios/Pods/
+mobile/android/.gradle/
