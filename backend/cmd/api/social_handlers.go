@@ -1,0 +1,283 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"strconv"
+	"time"
+
+	"social-app/backend/internal/social"
+)
+
+func (s *server) requireSocialUser(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if s.auth == nil || s.social == nil {
+		writeError(w, http.StatusServiceUnavailable, "social_not_configured")
+		return "", false
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	userID, err := s.auth.UserForAccessToken(ctx, bearer(r))
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return "", false
+	}
+	return userID, true
+}
+
+func (s *server) allowBucket(w http.ResponseWriter, r *http.Request, kind, value string, maximum int, window time.Duration) bool {
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	allowed, err := s.auth.Allow(ctx, rateBucket(kind, value), maximum, window)
+	if err != nil || !allowed {
+		writeError(w, http.StatusTooManyRequests, "try_again_later")
+		return false
+	}
+	return true
+}
+
+func (s *server) writeSocialError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, social.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found")
+	case errors.Is(err, social.ErrUsernameTaken):
+		writeError(w, http.StatusConflict, "username_taken")
+	case errors.Is(err, social.ErrCannotFollowSelf):
+		writeError(w, http.StatusBadRequest, "cannot_follow_self")
+	case errors.Is(err, social.ErrMediaNotConfigured):
+		writeError(w, http.StatusServiceUnavailable, "media_not_configured")
+	case errors.Is(err, social.ErrInvalidCursor):
+		writeError(w, http.StatusBadRequest, "invalid_cursor")
+	case errors.Is(err, social.ErrInvalidLimit):
+		writeError(w, http.StatusBadRequest, "invalid_limit")
+	case errors.Is(err, social.ErrInvalidUsername):
+		writeError(w, http.StatusBadRequest, "invalid_username")
+	case errors.Is(err, social.ErrInvalidDisplayName):
+		writeError(w, http.StatusBadRequest, "invalid_display_name")
+	case errors.Is(err, social.ErrInvalidBio):
+		writeError(w, http.StatusBadRequest, "invalid_bio")
+	case errors.Is(err, social.ErrInvalidCaption):
+		writeError(w, http.StatusBadRequest, "invalid_caption")
+	case errors.Is(err, social.ErrInvalidImage):
+		writeError(w, http.StatusBadRequest, "invalid_image")
+	case errors.Is(err, social.ErrImageTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, "image_too_large")
+	default:
+		s.logger.Error("social request failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "server_error")
+	}
+}
+
+func parsePageQuery(r *http.Request) (int, string, error) {
+	limit := social.DefaultPageSize
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > social.MaxPageSize {
+			return 0, "", social.ErrInvalidLimit
+		}
+		limit = parsed
+	}
+	return limit, r.URL.Query().Get("cursor"), nil
+}
+
+func (s *server) me(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	profile, err := s.social.Me(ctx, userID)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, profile)
+}
+
+func (s *server) updateMe(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "profile-user", userID, 60, 15*time.Minute) {
+		return
+	}
+	var input struct {
+		Username    *string `json:"username"`
+		DisplayName *string `json:"display_name"`
+		Bio         *string `json:"bio"`
+	}
+	if !decodeJSONBody(w, r, &input) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	profile, err := s.social.UpdateProfile(ctx, userID, social.ProfileUpdate{
+		Username: input.Username, DisplayName: input.DisplayName, Bio: input.Bio,
+	})
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, profile)
+}
+
+func (s *server) profile(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	profile, err := s.social.Profile(ctx, userID, r.PathValue("username"))
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, profile)
+}
+
+func (s *server) follow(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "follow-user", userID, 120, 15*time.Minute) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	if err := s.social.Follow(ctx, userID, r.PathValue("username")); err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) unfollow(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "follow-user", userID, 120, 15*time.Minute) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	if err := s.social.Unfollow(ctx, userID, r.PathValue("username")); err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) feed(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	limit, cursor, err := parsePageQuery(r)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	page, err := s.social.Feed(ctx, userID, cursor, limit)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (s *server) userPosts(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSocialUser(w, r); !ok {
+		return
+	}
+	limit, cursor, err := parsePageQuery(r)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	page, err := s.social.UserPosts(ctx, r.PathValue("username"), cursor, limit)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (s *server) createPost(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if s.social.Media == nil {
+		writeError(w, http.StatusServiceUnavailable, "media_not_configured")
+		return
+	}
+	if !s.allowBucket(w, r, "post-user", userID, 30, 15*time.Minute) {
+		return
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/form-data" {
+		writeError(w, http.StatusUnsupportedMediaType, "multipart_required")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, int64(social.MaxImageBytes)+(128<<10))
+	if err := r.ParseMultipartForm(1 << 20); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "image_too_large")
+		} else {
+			writeError(w, http.StatusBadRequest, "invalid_request")
+		}
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	file, _, err := r.FormFile("image")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "image_required")
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, social.MaxImageBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if len(data) > social.MaxImageBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "image_too_large")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	post, err := s.social.CreatePost(ctx, userID, r.FormValue("caption"), data)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, post)
+}
+
+func (s *server) deletePost(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	if err := s.social.DeletePost(ctx, userID, r.PathValue("id")); err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

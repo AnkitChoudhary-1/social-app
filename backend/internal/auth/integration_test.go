@@ -23,6 +23,15 @@ func TestAuthenticationLifecyclePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	lockConn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockConn.Release()
+	if _, err = lockConn.Exec(ctx, `SELECT pg_advisory_lock(812345678)`); err != nil {
+		t.Fatal(err)
+	}
+	defer lockConn.Exec(context.Background(), `SELECT pg_advisory_unlock(812345678)`)
 	if err = database.Migrate(ctx, pool, filepath.Join("..", "..", "migrations")); err != nil {
 		t.Fatal(err)
 	}

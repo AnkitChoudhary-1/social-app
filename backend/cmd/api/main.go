@@ -17,6 +17,8 @@ import (
 	"golang.org/x/crypto/argon2"
 	"social-app/backend/internal/auth"
 	"social-app/backend/internal/db"
+	"social-app/backend/internal/media"
+	"social-app/backend/internal/social"
 )
 
 const (
@@ -27,6 +29,7 @@ const (
 type server struct {
 	logger     *slog.Logger
 	auth       *auth.Service
+	social     *social.Service
 	mailer     auth.Mailer
 	trustProxy bool
 }
@@ -70,6 +73,20 @@ func main() {
 		}
 		cancel()
 		s.auth = &auth.Service{DB: pool}
+		s.social = &social.Service{DB: pool, Log: logger}
+		mediaCtx, mediaCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		mediaStore, configured, mediaErr := media.NewU3FromEnv(mediaCtx)
+		mediaCancel()
+		if mediaErr != nil {
+			pool.Close()
+			logger.Error("media storage unavailable", "error", mediaErr)
+			os.Exit(1)
+		}
+		if configured {
+			s.social.Media = mediaStore
+		} else {
+			logger.Warn("media storage not configured; posting images is disabled")
+		}
 		defer pool.Close()
 	}
 	mux := http.NewServeMux()
@@ -84,11 +101,20 @@ func main() {
 	mux.HandleFunc("DELETE /v1/auth/sessions/{id}", s.revokeSession)
 	mux.HandleFunc("POST /v1/auth/logout-all", s.logoutAll)
 	mux.HandleFunc("POST /v1/auth/verify-email", s.verifyEmail)
+	mux.HandleFunc("GET /v1/me", s.me)
+	mux.HandleFunc("PATCH /v1/me", s.updateMe)
+	mux.HandleFunc("GET /v1/feed", s.feed)
+	mux.HandleFunc("POST /v1/posts", s.createPost)
+	mux.HandleFunc("DELETE /v1/posts/{id}", s.deletePost)
+	mux.HandleFunc("GET /v1/profiles/{username}", s.profile)
+	mux.HandleFunc("POST /v1/profiles/{username}/follow", s.follow)
+	mux.HandleFunc("DELETE /v1/profiles/{username}/follow", s.unfollow)
+	mux.HandleFunc("GET /v1/profiles/{username}/posts", s.userPosts)
 	addr := os.Getenv("LISTEN_ADDR")
 	if addr == "" {
 		addr = ":8080"
 	}
-	server := &http.Server{Addr: addr, Handler: securityHeaders(requestLog(mux, logger)), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	server := &http.Server{Addr: addr, Handler: securityHeaders(requestLog(mux, logger)), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	logger.Info("api listening", "addr", addr)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("server stopped", "error", err)
@@ -348,6 +374,10 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
 		return false
 	}
+	return decodeJSONBody(w, r, target)
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, target any) bool {
 	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
 		writeError(w, http.StatusUnsupportedMediaType, "json_required")
 		return false

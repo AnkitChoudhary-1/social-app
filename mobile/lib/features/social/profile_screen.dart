@@ -1,0 +1,606 @@
+import 'package:cupertino_ui/cupertino_ui.dart';
+import '../../core/auth_api.dart';
+import '../../core/social_api.dart';
+import 'sessions_screen.dart';
+
+class ProfileScreen extends StatefulWidget {
+  const ProfileScreen(
+      {super.key,
+      required this.api,
+      required this.onSessionExpired,
+      this.username,
+      this.refreshSignal});
+  final SocialApi api;
+  final VoidCallback onSessionExpired;
+  final String? username;
+  final Listenable? refreshSignal;
+
+  @override
+  State<ProfileScreen> createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends State<ProfileScreen> {
+  UserProfile? profile;
+  List<PostItem> posts = [];
+  String? nextCursor;
+  bool loading = true, loadingMore = false, busy = false;
+  String notice = '';
+
+  @override
+  void initState() {
+    super.initState();
+    widget.refreshSignal?.addListener(_onRefreshSignal);
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant ProfileScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.username != widget.username) {
+      profile = null;
+      posts = [];
+      nextCursor = null;
+      _load();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.refreshSignal?.removeListener(_onRefreshSignal);
+    super.dispose();
+  }
+
+  void _onRefreshSignal() {
+    if (mounted) _load();
+  }
+
+  Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        loading = true;
+        notice = '';
+      });
+    }
+    try {
+      final loaded = widget.username == null
+          ? await widget.api.me()
+          : await widget.api.profile(widget.username!);
+      final page = await widget.api.userPosts(loaded.username);
+      if (!mounted) return;
+      setState(() {
+        profile = loaded;
+        posts = page.posts;
+        nextCursor = page.nextCursor;
+        loading = false;
+      });
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } on AuthException catch (e) {
+      if (mounted) {
+        setState(() {
+          notice = e.message;
+          loading = false;
+        });
+      }
+    } on SocialException catch (e) {
+      if (mounted) {
+        setState(() {
+          notice = e.message;
+          loading = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          notice = 'Could not load this profile. Please try again.';
+          loading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _loadMore() async {
+    final current = profile;
+    final cursor = nextCursor;
+    if (current == null || cursor == null || loadingMore) return;
+    setState(() => loadingMore = true);
+    try {
+      final page = await widget.api.userPosts(current.username, cursor: cursor);
+      if (!mounted) return;
+      setState(() {
+        posts = [...posts, ...page.posts];
+        nextCursor = page.nextCursor;
+      });
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } on AuthException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } on SocialException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } catch (_) {
+      if (mounted) setState(() => notice = 'Could not load more posts.');
+    } finally {
+      if (mounted) setState(() => loadingMore = false);
+    }
+  }
+
+  Future<void> _toggleFollow() async {
+    final current = profile;
+    if (current == null || busy) return;
+    setState(() {
+      busy = true;
+      notice = '';
+    });
+    try {
+      if (current.isFollowing) {
+        await widget.api.unfollow(current.username);
+      } else {
+        await widget.api.follow(current.username);
+      }
+      final updated = await widget.api.profile(current.username);
+      if (mounted) setState(() => profile = updated);
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } on AuthException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } on SocialException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => notice = 'Could not update follow status.');
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _editProfile() async {
+    final current = profile;
+    if (current == null) return;
+    final updated = await Navigator.of(context).push<UserProfile>(
+      CupertinoPageRoute(
+          builder: (_) => EditProfileScreen(
+              api: widget.api,
+              initial: current,
+              onSessionExpired: widget.onSessionExpired)),
+    );
+    if (updated != null && mounted) {
+      setState(() => profile = updated);
+    }
+  }
+
+  Future<void> _openSessions() async {
+    await Navigator.of(context).push(CupertinoPageRoute(
+        builder: (_) => SessionsScreen(
+            api: widget.api.auth, onSignedOut: widget.onSessionExpired)));
+  }
+
+  Future<void> _signOut() async {
+    final yes = await showCupertinoDialog<bool>(
+        context: context,
+        builder: (ctx) =>
+            CupertinoAlertDialog(title: const Text('Sign out?'), actions: [
+              CupertinoDialogAction(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Cancel')),
+              CupertinoDialogAction(
+                  isDestructiveAction: true,
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Confirm'))
+            ]));
+    if (yes != true || !mounted) return;
+    try {
+      await widget.api.auth.logout();
+      if (mounted) widget.onSessionExpired();
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } on AuthException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } catch (_) {
+      if (mounted) setState(() => notice = 'Sign out failed. Try again.');
+    }
+  }
+
+  Future<void> _openPost(PostItem post) async {
+    final own = profile?.isMe == true;
+    final delete = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text('@${post.authorUsername}'),
+        content: SingleChildScrollView(
+          child: Column(
+            children: [
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.network(post.imageUrl,
+                    height: 220, fit: BoxFit.cover),
+              ),
+              if (post.caption.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(post.caption),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          if (own)
+            CupertinoDialogAction(
+              isDestructiveAction: true,
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Delete post'),
+            ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+    if (delete != true || !mounted) return;
+    try {
+      await widget.api.deletePost(post.id);
+      if (!mounted) return;
+      setState(() {
+        posts = posts.where((item) => item.id != post.id).toList();
+      });
+      _load();
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } on AuthException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } on SocialException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } catch (_) {
+      if (mounted) setState(() => notice = 'Could not delete the post.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final current = profile;
+    return CupertinoPageScaffold(
+      navigationBar: CupertinoNavigationBar(
+        middle: Text(current == null ? 'Profile' : '@${current.username}'),
+      ),
+      child: SafeArea(
+        child: loading && current == null
+            ? const Center(child: CupertinoActivityIndicator())
+            : current == null
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(notice.isEmpty
+                              ? 'Could not load this profile.'
+                              : notice),
+                          const SizedBox(height: 12),
+                          CupertinoButton(
+                              onPressed: _load, child: const Text('Try again')),
+                        ],
+                      ),
+                    ),
+                  )
+                : ListView(
+                    padding: const EdgeInsets.only(bottom: 32),
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                UserAvatar(
+                                    username: current.username, radius: 34),
+                                const SizedBox(width: 16),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text('@${current.username}',
+                                          style: const TextStyle(
+                                              fontSize: 22,
+                                              fontWeight: FontWeight.bold)),
+                                      if (current.displayName.isNotEmpty)
+                                        Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 2),
+                                          child: Text(current.displayName),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (current.bio.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 12),
+                                child: Text(current.bio),
+                              ),
+                            const SizedBox(height: 16),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceAround,
+                              children: [
+                                _Stat(current.postCount, 'Posts'),
+                                _Stat(current.followerCount, 'Followers'),
+                                _Stat(current.followingCount, 'Following'),
+                              ],
+                            ),
+                            const SizedBox(height: 16),
+                            if (current.isMe) ...[
+                              CupertinoButton.filled(
+                                onPressed: _editProfile,
+                                child: const Text('Edit profile'),
+                              ),
+                              const SizedBox(height: 8),
+                              CupertinoButton(
+                                onPressed: _openSessions,
+                                child: const Text('Active sessions'),
+                              ),
+                              CupertinoButton(
+                                onPressed: _signOut,
+                                child: const Text('Sign out'),
+                              ),
+                            ] else
+                              SizedBox(
+                                width: double.infinity,
+                                child: CupertinoButton.filled(
+                                  onPressed: busy ? null : _toggleFollow,
+                                  child: busy
+                                      ? const CupertinoActivityIndicator()
+                                      : Text(current.isFollowing
+                                          ? 'Following'
+                                          : 'Follow'),
+                                ),
+                              ),
+                            if (notice.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: Semantics(
+                                    liveRegion: true, child: Text(notice)),
+                              ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        height: 1,
+                        color: CupertinoColors.separator.resolveFrom(context),
+                      ),
+                      if (posts.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.all(32),
+                          child: Center(
+                            child: Text(
+                                loading ? 'Loading posts…' : 'No posts yet.'),
+                          ),
+                        )
+                      else
+                        GridView.builder(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          padding: const EdgeInsets.all(2),
+                          gridDelegate:
+                              const SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: 3,
+                                  crossAxisSpacing: 2,
+                                  mainAxisSpacing: 2),
+                          itemCount: posts.length,
+                          itemBuilder: (context, index) {
+                            final post = posts[index];
+                            return GestureDetector(
+                              onTap: () => _openPost(post),
+                              child: Image.network(
+                                post.imageUrl,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) => Container(
+                                  color: CupertinoColors.systemGrey5
+                                      .resolveFrom(context),
+                                  alignment: Alignment.center,
+                                  child: const Icon(CupertinoIcons.photo),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      if (nextCursor != null)
+                        Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: CupertinoButton(
+                            onPressed: loadingMore ? null : _loadMore,
+                            child: loadingMore
+                                ? const CupertinoActivityIndicator()
+                                : const Text('Load more'),
+                          ),
+                        ),
+                    ],
+                  ),
+      ),
+    );
+  }
+}
+
+class UserAvatar extends StatelessWidget {
+  const UserAvatar({super.key, required this.username, this.radius = 18});
+  final String username;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: radius * 2,
+        height: radius * 2,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: CupertinoColors.systemGrey4.resolveFrom(context),
+        ),
+        child: Text(
+          username.isEmpty ? '?' : username[0].toUpperCase(),
+          style: TextStyle(fontSize: radius * 0.8, fontWeight: FontWeight.w600),
+        ),
+      );
+}
+
+class _Stat extends StatelessWidget {
+  const _Stat(this.value, this.label);
+  final int value;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Column(
+        children: [
+          Text('$value',
+              style:
+                  const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+          Text(label,
+              style: TextStyle(
+                  color: CupertinoColors.secondaryLabel.resolveFrom(context))),
+        ],
+      );
+}
+
+class EditProfileScreen extends StatefulWidget {
+  const EditProfileScreen(
+      {super.key,
+      required this.api,
+      required this.initial,
+      required this.onSessionExpired});
+  final SocialApi api;
+  final UserProfile initial;
+  final VoidCallback onSessionExpired;
+
+  @override
+  State<EditProfileScreen> createState() => _EditProfileScreenState();
+}
+
+class _EditProfileScreenState extends State<EditProfileScreen> {
+  late final TextEditingController username, displayName, bio;
+  bool busy = false;
+  String notice = '';
+
+  @override
+  void initState() {
+    super.initState();
+    username = TextEditingController(text: widget.initial.username);
+    displayName = TextEditingController(text: widget.initial.displayName);
+    bio = TextEditingController(text: widget.initial.bio);
+  }
+
+  @override
+  void dispose() {
+    username.dispose();
+    displayName.dispose();
+    bio.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final value = username.text.trim().toLowerCase();
+    if (!RegExp(r'^[a-z0-9_]{3,30}$').hasMatch(value)) {
+      setState(() => notice =
+          'Use 3–30 lowercase letters, numbers, or underscores for the username.');
+      return;
+    }
+    if (displayName.text.trim().runes.length > 60) {
+      setState(() => notice = 'Display name must be 60 characters or fewer.');
+      return;
+    }
+    if (bio.text.trim().runes.length > 300) {
+      setState(() => notice = 'Bio must be 300 characters or fewer.');
+      return;
+    }
+    setState(() {
+      busy = true;
+      notice = '';
+    });
+    try {
+      final updated = await widget.api.updateProfile(
+          username: value,
+          displayName: displayName.text.trim(),
+          bio: bio.text.trim());
+      if (mounted) Navigator.of(context).pop(updated);
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } on AuthException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } on SocialException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(
+            () => notice = 'Could not save the profile. Please try again.');
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return CupertinoPageScaffold(
+      navigationBar: const CupertinoNavigationBar(
+        middle: Text('Edit profile'),
+      ),
+      child: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Text('Username'),
+            const SizedBox(height: 6),
+            CupertinoTextField(
+              key: const ValueKey('profile-username'),
+              controller: username,
+              enabled: !busy,
+              autocorrect: false,
+              enableSuggestions: false,
+              placeholder: 'username',
+              padding: const EdgeInsets.all(14),
+            ),
+            const SizedBox(height: 14),
+            const Text('Display name'),
+            const SizedBox(height: 6),
+            CupertinoTextField(
+              key: const ValueKey('profile-display-name'),
+              controller: displayName,
+              enabled: !busy,
+              placeholder: 'Display name',
+              padding: const EdgeInsets.all(14),
+            ),
+            const SizedBox(height: 14),
+            const Text('Bio'),
+            const SizedBox(height: 6),
+            CupertinoTextField(
+              key: const ValueKey('profile-bio'),
+              controller: bio,
+              enabled: !busy,
+              minLines: 3,
+              maxLines: 5,
+              maxLength: 300,
+              placeholder: 'Tell people about yourself',
+              padding: const EdgeInsets.all(14),
+            ),
+            if (notice.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Semantics(liveRegion: true, child: Text(notice)),
+              ),
+            const SizedBox(height: 12),
+            CupertinoButton.filled(
+              key: const ValueKey('save-profile'),
+              onPressed: busy ? null : _save,
+              child: busy
+                  ? const CupertinoActivityIndicator()
+                  : const Text('Save changes'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

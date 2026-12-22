@@ -1,0 +1,232 @@
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:social_app/core/auth_api.dart';
+import 'package:social_app/core/session_store.dart';
+import 'package:social_app/core/social_api.dart';
+import 'package:social_app/features/social/create_post_screen.dart';
+import 'package:social_app/features/social/profile_screen.dart';
+
+class MemoryStore implements SessionStore {
+  String? access, refresh;
+  @override
+  Future<String?> readAccessToken() async => access;
+  @override
+  Future<String?> readRefreshToken() async => refresh;
+  @override
+  Future<void> writeRefreshToken(String value) async {
+    refresh = value;
+  }
+
+  @override
+  Future<void> writeAccessToken(String value) async {
+    access = value;
+  }
+
+  @override
+  Future<void> clearAll() async {
+    access = refresh = null;
+  }
+}
+
+void main() {
+  test('feed retries after refreshing and parses posts', () async {
+    final store = MemoryStore()
+      ..access = 'old'
+      ..refresh = 'refresh-old';
+    final calls = <http.Request>[];
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        calls.add(r);
+        if (r.url.path == '/v1/feed' &&
+            r.headers['Authorization'] == 'Bearer old') {
+          return http.Response('{"error":"unauthorized"}', 401);
+        }
+        if (r.url.path == '/v1/auth/refresh') {
+          expect(jsonDecode(r.body), {'refresh_token': 'refresh-old'});
+          return http.Response(
+              '{"access_token":"new-a","refresh_token":"new-r"}', 200);
+        }
+        if (r.url.path == '/v1/feed' &&
+            r.headers['Authorization'] == 'Bearer new-a') {
+          return http.Response(
+              '{"posts":[{"id":"p1","caption":"hello","image_url":"https://media.test/a.png","created_at":"2026-12-22T10:00:00Z","author":{"user_id":"u1","username":"alice","display_name":"Alice"}}],"next_cursor":"next"}',
+              200);
+        }
+        if (r.url.path == '/v1/posts' && r.method == 'POST') {
+          return http.Response(
+              '{"id":"p2","caption":"Sunset","image_url":"https://media.test/b.png","created_at":"2026-12-22T10:01:00Z","author":{"user_id":"u1","username":"alice","display_name":"Alice"}}',
+              201);
+        }
+        if (r.url.path == '/v1/me' && r.method == 'PATCH') {
+          return http.Response('{"error":"username_taken"}', 409);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+
+    final page = await api.feed();
+    expect(page.posts.single.id, 'p1');
+    expect(page.posts.single.authorUsername, 'alice');
+    expect(page.nextCursor, 'next');
+    expect(store.access, 'new-a');
+    expect(store.refresh, 'new-r');
+
+    await expectLater(
+      api.updateProfile(username: 'taken'),
+      throwsA(isA<SocialException>().having(
+          (e) => e.message, 'message', 'That username is already taken.')),
+    );
+
+    final post = await api.createPost(
+        imageBytes: [1, 2, 3], filename: 'photo.png', caption: 'Sunset');
+    expect(post.id, 'p2');
+    final upload = calls.last;
+    expect(upload.url.path, '/v1/posts');
+    expect(upload.headers['Authorization'], 'Bearer new-a');
+    expect(upload.headers['content-type'], startsWith('multipart/form-data;'));
+    final body = latin1.decode(upload.bodyBytes, allowInvalid: true);
+    expect(body, contains('Sunset'));
+    expect(body, contains('photo.png'));
+  });
+
+  testWidgets('profile follows and edits profile', (t) async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    var following = false;
+    final calls = <http.Request>[];
+    Map<String, dynamic> profile({
+      required String username,
+      required String displayName,
+      required bool isMe,
+    }) =>
+        {
+          'user_id': isMe ? 'me' : 'other',
+          'username': username,
+          'display_name': displayName,
+          'bio': 'Hello',
+          'follower_count': following ? 1 : 0,
+          'following_count': 0,
+          'post_count': 0,
+          'is_following': following,
+          'is_me': isMe,
+        };
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        calls.add(r);
+        final path = r.url.path;
+        if (path == '/v1/profiles/alice/follow' && r.method == 'POST') {
+          following = true;
+          return http.Response('', 204);
+        }
+        if (path == '/v1/profiles/alice') {
+          return http.Response(
+              jsonEncode(profile(
+                  username: 'alice', displayName: 'Alice A', isMe: false)),
+              200);
+        }
+        if (path == '/v1/profiles/alice/posts' ||
+            path == '/v1/profiles/me_user/posts') {
+          return http.Response('{"posts":[]}', 200);
+        }
+        if (path == '/v1/me' && r.method == 'GET') {
+          return http.Response(
+              jsonEncode(
+                  profile(username: 'me_user', displayName: 'Me', isMe: true)),
+              200);
+        }
+        if (path == '/v1/me' && r.method == 'PATCH') {
+          final body = jsonDecode(r.body) as Map<String, dynamic>;
+          return http.Response(
+              jsonEncode(profile(
+                  username: body['username'] as String,
+                  displayName: body['display_name'] as String,
+                  isMe: true)),
+              200);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+
+    await t.pumpWidget(CupertinoApp(
+      home: ProfileScreen(
+        api: api,
+        username: 'alice',
+        onSessionExpired: () {},
+      ),
+    ));
+    await t.pumpAndSettle();
+    expect(find.text('@alice'), findsWidgets);
+    await t.tap(find.text('Follow'));
+    await t.pumpAndSettle();
+    expect(find.text('Following'), findsNWidgets(2));
+    expect(find.text('1'), findsOneWidget);
+
+    await t.pumpWidget(CupertinoApp(
+      home: ProfileScreen(api: api, onSessionExpired: () {}),
+    ));
+    await t.pumpAndSettle();
+    expect(find.text('Me'), findsOneWidget);
+    await t.tap(find.text('Edit profile'));
+    await t.pumpAndSettle();
+    await t.enterText(
+        find.byKey(const ValueKey('profile-display-name')), 'New Name');
+    await t.ensureVisible(find.byKey(const ValueKey('save-profile')));
+    await t.tap(find.byKey(const ValueKey('save-profile')));
+    await t.pumpAndSettle();
+    expect(find.text('New Name'), findsOneWidget);
+    final patch = calls.where((r) => r.method == 'PATCH').single;
+    expect(jsonDecode(patch.body), containsPair('display_name', 'New Name'));
+  });
+
+  testWidgets('create post picks an image and shares it', (t) async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    http.Request? upload;
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        upload = r;
+        return http.Response(
+            '{"id":"p1","caption":"Sunset","image_url":"https://media.test/a.png","created_at":"2026-12-22T10:00:00Z","author":{"user_id":"u1","username":"alice","display_name":"Alice"}}',
+            201);
+      }),
+    ));
+    final png = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+    var posted = 0;
+    await t.pumpWidget(CupertinoApp(
+      home: CreatePostScreen(
+        api: api,
+        onPosted: () => posted++,
+        onSessionExpired: () {},
+        pickImage: () async => PickedImage(Uint8List.fromList(png), 'test.png'),
+      ),
+    ));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Choose photo'));
+    await t.pumpAndSettle();
+    expect(find.text('Change photo'), findsOneWidget);
+    await t.enterText(find.byKey(const ValueKey('caption')), 'Sunset');
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('share-post')));
+    await t.pumpAndSettle();
+    expect(posted, 1);
+    expect(upload, isNotNull);
+    expect(upload!.url.path, '/v1/posts');
+    expect(upload!.headers['Authorization'], 'Bearer a');
+    final body = latin1.decode(upload!.bodyBytes, allowInvalid: true);
+    expect(body, contains('Sunset'));
+    expect(body, contains('test.png'));
+  });
+}

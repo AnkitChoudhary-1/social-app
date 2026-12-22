@@ -1,0 +1,452 @@
+package social
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	DefaultPageSize = 20
+	MaxPageSize     = 50
+)
+
+type Media interface {
+	Put(ctx context.Context, key, contentType string, data []byte) error
+	Delete(ctx context.Context, key string) error
+	URL(key string) (string, error)
+}
+
+type Service struct {
+	DB    *pgxpool.Pool
+	Media Media
+	Log   *slog.Logger
+}
+
+type Profile struct {
+	UserID         string    `json:"user_id"`
+	Username       string    `json:"username"`
+	DisplayName    string    `json:"display_name"`
+	Bio            string    `json:"bio"`
+	FollowerCount  int64     `json:"follower_count"`
+	FollowingCount int64     `json:"following_count"`
+	PostCount      int64     `json:"post_count"`
+	IsFollowing    bool      `json:"is_following"`
+	IsMe           bool      `json:"is_me"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+type ProfileUpdate struct {
+	Username    *string
+	DisplayName *string
+	Bio         *string
+}
+
+type Author struct {
+	UserID      string `json:"user_id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+}
+
+type Post struct {
+	ID        string    `json:"id"`
+	Caption   string    `json:"caption"`
+	ImageURL  string    `json:"image_url"`
+	CreatedAt time.Time `json:"created_at"`
+	Author    Author    `json:"author"`
+}
+
+type PostPage struct {
+	Posts      []Post `json:"posts"`
+	NextCursor string `json:"next_cursor,omitempty"`
+}
+
+type pageCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+func encodeCursor(createdAt time.Time, id string) string {
+	raw := createdAt.UTC().Format(time.RFC3339Nano) + "|" + id
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+func decodeCursor(raw string) (*pageCursor, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, ErrInvalidCursor
+	}
+	parts := strings.SplitN(string(decoded), "|", 2)
+	if len(parts) != 2 || !validUUID(parts[1]) {
+		return nil, ErrInvalidCursor
+	}
+	createdAt, err := time.Parse(time.RFC3339Nano, parts[0])
+	if err != nil {
+		return nil, ErrInvalidCursor
+	}
+	return &pageCursor{CreatedAt: createdAt, ID: parts[1]}, nil
+}
+
+func validUUID(value string) bool {
+	if len(value) != 36 {
+		return false
+	}
+	for i, c := range value {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return false
+			}
+			continue
+		}
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func newObjectKey(extension string) (string, error) {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return "posts/" + hex.EncodeToString(raw) + "." + extension, nil
+}
+
+func (s *Service) Profile(ctx context.Context, viewerID, username string) (Profile, error) {
+	username = strings.ToLower(strings.TrimSpace(username))
+	var profile Profile
+	err := s.DB.QueryRow(ctx, `
+SELECT p.user_id, p.username, p.display_name, p.bio, p.created_at,
+  (SELECT count(*) FROM follows f WHERE f.following_id = p.user_id),
+  (SELECT count(*) FROM follows f WHERE f.follower_id = p.user_id),
+  (SELECT count(*) FROM posts po WHERE po.user_id = p.user_id),
+  EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id)
+FROM profiles p
+JOIN users u ON u.id = p.user_id AND u.status = 'active'
+WHERE p.username = $2`, viewerID, username).Scan(
+		&profile.UserID, &profile.Username, &profile.DisplayName, &profile.Bio, &profile.CreatedAt,
+		&profile.FollowerCount, &profile.FollowingCount, &profile.PostCount, &profile.IsFollowing,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Profile{}, ErrNotFound
+	}
+	if err != nil {
+		return Profile{}, err
+	}
+	profile.IsMe = profile.UserID == viewerID
+	return profile, nil
+}
+
+func (s *Service) Me(ctx context.Context, userID string) (Profile, error) {
+	var profile Profile
+	err := s.DB.QueryRow(ctx, `
+SELECT p.user_id, p.username, p.display_name, p.bio, p.created_at,
+  (SELECT count(*) FROM follows f WHERE f.following_id = p.user_id),
+  (SELECT count(*) FROM follows f WHERE f.follower_id = p.user_id),
+  (SELECT count(*) FROM posts po WHERE po.user_id = p.user_id),
+  EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id)
+FROM profiles p
+JOIN users u ON u.id = p.user_id AND u.status = 'active'
+WHERE p.user_id = $1`, userID).Scan(
+		&profile.UserID, &profile.Username, &profile.DisplayName, &profile.Bio, &profile.CreatedAt,
+		&profile.FollowerCount, &profile.FollowingCount, &profile.PostCount, &profile.IsFollowing,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Profile{}, ErrNotFound
+	}
+	if err != nil {
+		return Profile{}, err
+	}
+	profile.IsMe = true
+	return profile, nil
+}
+
+func (s *Service) UpdateProfile(ctx context.Context, userID string, update ProfileUpdate) (Profile, error) {
+	var username, displayName, bio string
+	err := s.DB.QueryRow(ctx, `SELECT username, display_name, bio FROM profiles WHERE user_id = $1`, userID).
+		Scan(&username, &displayName, &bio)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Profile{}, ErrNotFound
+	}
+	if err != nil {
+		return Profile{}, err
+	}
+	if update.Username != nil {
+		username, err = NormalizeUsername(*update.Username)
+		if err != nil {
+			return Profile{}, err
+		}
+	}
+	if update.DisplayName != nil {
+		displayName, err = ValidateDisplayName(*update.DisplayName)
+		if err != nil {
+			return Profile{}, err
+		}
+	}
+	if update.Bio != nil {
+		bio, err = ValidateBio(*update.Bio)
+		if err != nil {
+			return Profile{}, err
+		}
+	}
+	_, err = s.DB.Exec(ctx, `UPDATE profiles SET username = $1, display_name = $2, bio = $3, updated_at = now() WHERE user_id = $4`,
+		username, displayName, bio, userID)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return Profile{}, ErrUsernameTaken
+		}
+		return Profile{}, err
+	}
+	return s.Me(ctx, userID)
+}
+
+func (s *Service) targetUserID(ctx context.Context, username string) (string, error) {
+	username = strings.ToLower(strings.TrimSpace(username))
+	var userID string
+	err := s.DB.QueryRow(ctx, `
+SELECT p.user_id
+FROM profiles p
+JOIN users u ON u.id = p.user_id AND u.status = 'active'
+WHERE p.username = $1`, username).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	return userID, nil
+}
+
+func (s *Service) Follow(ctx context.Context, viewerID, username string) error {
+	target, err := s.targetUserID(ctx, username)
+	if err != nil {
+		return err
+	}
+	if target == viewerID {
+		return ErrCannotFollowSelf
+	}
+	_, err = s.DB.Exec(ctx, `INSERT INTO follows(follower_id, following_id) VALUES($1, $2) ON CONFLICT (follower_id, following_id) DO NOTHING`, viewerID, target)
+	return err
+}
+
+func (s *Service) Unfollow(ctx context.Context, viewerID, username string) error {
+	target, err := s.targetUserID(ctx, username)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(ctx, `DELETE FROM follows WHERE follower_id = $1 AND following_id = $2`, viewerID, target)
+	return err
+}
+
+func (s *Service) mediaURL(key string) (string, error) {
+	if s.Media == nil {
+		return "", nil
+	}
+	return s.Media.URL(key)
+}
+
+func (s *Service) CreatePost(ctx context.Context, userID, caption string, image []byte) (Post, error) {
+	if s.Media == nil {
+		return Post{}, ErrMediaNotConfigured
+	}
+	caption, err := ValidateCaption(caption)
+	if err != nil {
+		return Post{}, err
+	}
+	extension, contentType, err := ValidateImage(image)
+	if err != nil {
+		return Post{}, err
+	}
+	key, err := newObjectKey(extension)
+	if err != nil {
+		return Post{}, err
+	}
+	if err = s.Media.Put(ctx, key, contentType, image); err != nil {
+		return Post{}, err
+	}
+	var post Post
+	var imageKey string
+	err = s.DB.QueryRow(ctx, `
+WITH inserted AS (
+  INSERT INTO posts(user_id, caption, image_key)
+  VALUES($1, $2, $3)
+  RETURNING id, user_id, caption, image_key, created_at
+)
+SELECT i.id, i.caption, i.image_key, i.created_at, p.user_id, p.username, p.display_name
+FROM inserted i
+JOIN profiles p ON p.user_id = i.user_id`, userID, caption, key).Scan(
+		&post.ID, &post.Caption, &imageKey, &post.CreatedAt,
+		&post.Author.UserID, &post.Author.Username, &post.Author.DisplayName,
+	)
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if deleteErr := s.Media.Delete(cleanupCtx, key); deleteErr != nil && s.Log != nil {
+			s.Log.Error("post media cleanup failed", "error", deleteErr)
+		}
+		return Post{}, fmt.Errorf("insert post: %w", err)
+	}
+	post.ImageURL, err = s.mediaURL(imageKey)
+	if err != nil {
+		return Post{}, err
+	}
+	return post, nil
+}
+
+func (s *Service) Feed(ctx context.Context, viewerID, rawCursor string, limit int) (PostPage, error) {
+	if limit < 1 || limit > MaxPageSize {
+		return PostPage{}, ErrInvalidLimit
+	}
+	cursor, err := decodeCursor(rawCursor)
+	if err != nil {
+		return PostPage{}, err
+	}
+	var cursorTime, cursorID any
+	if cursor != nil {
+		cursorTime, cursorID = cursor.CreatedAt, cursor.ID
+	}
+	rows, err := s.DB.Query(ctx, `
+SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.display_name
+FROM posts p
+JOIN profiles pr ON pr.user_id = p.user_id
+JOIN users u ON u.id = p.user_id AND u.status = 'active'
+WHERE (p.user_id = $1 OR EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id))
+  AND ($2::timestamptz IS NULL OR (p.created_at, p.id) < ($2::timestamptz, $3::uuid))
+ORDER BY p.created_at DESC, p.id DESC
+LIMIT $4`, viewerID, cursorTime, cursorID, limit+1)
+	if err != nil {
+		return PostPage{}, err
+	}
+	defer rows.Close()
+	posts := make([]Post, 0, limit)
+	var lastCreated time.Time
+	var lastID string
+	hasMore := false
+	for rows.Next() {
+		if len(posts) == limit {
+			hasMore = true
+			break
+		}
+		post, imageKey, err := scanPost(rows)
+		if err != nil {
+			return PostPage{}, err
+		}
+		post.ImageURL, err = s.mediaURL(imageKey)
+		if err != nil {
+			return PostPage{}, err
+		}
+		posts = append(posts, post)
+		lastCreated, lastID = post.CreatedAt, post.ID
+	}
+	if err := rows.Err(); err != nil {
+		return PostPage{}, err
+	}
+	page := PostPage{Posts: posts}
+	if hasMore {
+		page.NextCursor = encodeCursor(lastCreated, lastID)
+	}
+	return page, nil
+}
+
+func scanPost(rows pgx.Rows) (Post, string, error) {
+	var post Post
+	var imageKey string
+	err := rows.Scan(&post.ID, &post.Caption, &imageKey, &post.CreatedAt,
+		&post.Author.UserID, &post.Author.Username, &post.Author.DisplayName)
+	return post, imageKey, err
+}
+
+func (s *Service) UserPosts(ctx context.Context, username, rawCursor string, limit int) (PostPage, error) {
+	if limit < 1 || limit > MaxPageSize {
+		return PostPage{}, ErrInvalidLimit
+	}
+	target, err := s.targetUserID(ctx, username)
+	if err != nil {
+		return PostPage{}, err
+	}
+	cursor, err := decodeCursor(rawCursor)
+	if err != nil {
+		return PostPage{}, err
+	}
+	var cursorTime, cursorID any
+	if cursor != nil {
+		cursorTime, cursorID = cursor.CreatedAt, cursor.ID
+	}
+	rows, err := s.DB.Query(ctx, `
+SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.display_name
+FROM posts p
+JOIN profiles pr ON pr.user_id = p.user_id
+WHERE p.user_id = $1
+  AND ($2::timestamptz IS NULL OR (p.created_at, p.id) < ($2::timestamptz, $3::uuid))
+ORDER BY p.created_at DESC, p.id DESC
+LIMIT $4`, target, cursorTime, cursorID, limit+1)
+	if err != nil {
+		return PostPage{}, err
+	}
+	defer rows.Close()
+	posts := make([]Post, 0, limit)
+	var lastCreated time.Time
+	var lastID string
+	hasMore := false
+	for rows.Next() {
+		if len(posts) == limit {
+			hasMore = true
+			break
+		}
+		post, imageKey, err := scanPost(rows)
+		if err != nil {
+			return PostPage{}, err
+		}
+		post.ImageURL, err = s.mediaURL(imageKey)
+		if err != nil {
+			return PostPage{}, err
+		}
+		posts = append(posts, post)
+		lastCreated, lastID = post.CreatedAt, post.ID
+	}
+	if err := rows.Err(); err != nil {
+		return PostPage{}, err
+	}
+	page := PostPage{Posts: posts}
+	if hasMore {
+		page.NextCursor = encodeCursor(lastCreated, lastID)
+	}
+	return page, nil
+}
+
+func (s *Service) DeletePost(ctx context.Context, userID, postID string) error {
+	if !validUUID(postID) {
+		return ErrNotFound
+	}
+	var imageKey string
+	err := s.DB.QueryRow(ctx, `DELETE FROM posts WHERE id = $1 AND user_id = $2 RETURNING image_key`, postID, userID).Scan(&imageKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if s.Media != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if deleteErr := s.Media.Delete(cleanupCtx, imageKey); deleteErr != nil && s.Log != nil {
+			s.Log.Error("deleted post media cleanup failed", "error", deleteErr)
+		}
+	}
+	return nil
+}

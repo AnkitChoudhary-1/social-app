@@ -1,0 +1,204 @@
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import 'auth_api.dart';
+
+class UserProfile {
+  final String userId, username, displayName, bio;
+  final int followerCount, followingCount, postCount;
+  final bool isFollowing, isMe;
+  final DateTime? createdAt;
+
+  const UserProfile({
+    required this.userId,
+    required this.username,
+    required this.displayName,
+    required this.bio,
+    required this.followerCount,
+    required this.followingCount,
+    required this.postCount,
+    required this.isFollowing,
+    required this.isMe,
+    this.createdAt,
+  });
+
+  factory UserProfile.fromJson(Map<String, dynamic> json) => UserProfile(
+        userId: json['user_id'] as String? ?? '',
+        username: json['username'] as String? ?? '',
+        displayName: json['display_name'] as String? ?? '',
+        bio: json['bio'] as String? ?? '',
+        followerCount: (json['follower_count'] as num?)?.toInt() ?? 0,
+        followingCount: (json['following_count'] as num?)?.toInt() ?? 0,
+        postCount: (json['post_count'] as num?)?.toInt() ?? 0,
+        isFollowing: json['is_following'] == true,
+        isMe: json['is_me'] == true,
+        createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
+      );
+}
+
+class PostItem {
+  final String id, caption, imageUrl;
+  final String authorUserId, authorUsername, authorDisplayName;
+  final DateTime? createdAt;
+
+  const PostItem({
+    required this.id,
+    required this.caption,
+    required this.imageUrl,
+    required this.authorUserId,
+    required this.authorUsername,
+    required this.authorDisplayName,
+    this.createdAt,
+  });
+
+  factory PostItem.fromJson(Map<String, dynamic> json) {
+    final author = (json['author'] as Map<String, dynamic>?) ?? const {};
+    return PostItem(
+      id: json['id'] as String? ?? '',
+      caption: json['caption'] as String? ?? '',
+      imageUrl: json['image_url'] as String? ?? '',
+      authorUserId: author['user_id'] as String? ?? '',
+      authorUsername: author['username'] as String? ?? '',
+      authorDisplayName: author['display_name'] as String? ?? '',
+      createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
+    );
+  }
+}
+
+class PostPage {
+  final List<PostItem> posts;
+  final String? nextCursor;
+
+  const PostPage({required this.posts, this.nextCursor});
+
+  factory PostPage.fromJson(Map<String, dynamic> json) => PostPage(
+        posts: ((json['posts'] as List?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(PostItem.fromJson)
+            .toList(),
+        nextCursor: json['next_cursor'] as String?,
+      );
+}
+
+class SocialApi {
+  final AuthApi auth;
+  SocialApi(this.auth);
+
+  Future<UserProfile> me() async {
+    final response = await auth.authorizedRequest('GET', '/v1/me');
+    return UserProfile.fromJson(_expect(response, 200));
+  }
+
+  Future<UserProfile> profile(String username) async {
+    final response = await auth.authorizedRequest(
+        'GET', '/v1/profiles/${Uri.encodeComponent(username.trim())}');
+    return UserProfile.fromJson(_expect(response, 200));
+  }
+
+  Future<UserProfile> updateProfile(
+      {String? username, String? displayName, String? bio}) async {
+    final body = <String, dynamic>{
+      if (username != null) 'username': username,
+      if (displayName != null) 'display_name': displayName,
+      if (bio != null) 'bio': bio,
+    };
+    final response = await auth.authorizedRequest('PATCH', '/v1/me',
+        bodyBytes: utf8.encode(jsonEncode(body)));
+    return UserProfile.fromJson(_expect(response, 200));
+  }
+
+  Future<void> follow(String username) async {
+    final response = await auth.authorizedRequest(
+        'POST', '/v1/profiles/${Uri.encodeComponent(username.trim())}/follow');
+    _expect(response, 204);
+  }
+
+  Future<void> unfollow(String username) async {
+    final response = await auth.authorizedRequest('DELETE',
+        '/v1/profiles/${Uri.encodeComponent(username.trim())}/follow');
+    _expect(response, 204);
+  }
+
+  Future<PostPage> feed({String? cursor}) => _posts('/v1/feed', cursor: cursor);
+
+  Future<PostPage> userPosts(String username, {String? cursor}) =>
+      _posts('/v1/profiles/${Uri.encodeComponent(username.trim())}/posts',
+          cursor: cursor);
+
+  Future<PostPage> _posts(String path, {String? cursor}) async {
+    final uri = Uri(
+        path: path,
+        queryParameters: cursor == null ? null : {'cursor': cursor});
+    final response = await auth.authorizedRequest('GET', uri.toString());
+    return PostPage.fromJson(_expect(response, 200));
+  }
+
+  Future<PostItem> createPost({
+    required List<int> imageBytes,
+    required String filename,
+    required String caption,
+  }) async {
+    final response = await auth.authorizedMultipart('/v1/posts',
+        fields: {'caption': caption},
+        fileField: 'image',
+        fileBytes: imageBytes,
+        filename: filename);
+    return PostItem.fromJson(_expect(response, 201));
+  }
+
+  Future<void> deletePost(String id) async {
+    final response = await auth.authorizedRequest(
+        'DELETE', '/v1/posts/${Uri.encodeComponent(id)}');
+    _expect(response, 204);
+  }
+
+  Map<String, dynamic> _expect(http.Response response, int status) {
+    if (response.statusCode == status) {
+      if (status == 204) return const {};
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) return decoded;
+      throw const SocialException('Unexpected response from the server.');
+    }
+    throw SocialException(_errorMessage(response));
+  }
+
+  String _errorMessage(http.Response response) {
+    String? code;
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) code = decoded['error'] as String?;
+    } catch (_) {}
+    switch (code) {
+      case 'username_taken':
+        return 'That username is already taken.';
+      case 'invalid_username':
+        return 'Use 3–30 lowercase letters, numbers, or underscores for the username.';
+      case 'invalid_display_name':
+        return 'Display name must be 60 characters or fewer.';
+      case 'invalid_bio':
+        return 'Bio must be 300 characters or fewer.';
+      case 'invalid_caption':
+        return 'Caption must be 2,200 characters or fewer.';
+      case 'image_too_large':
+        return 'Choose an image under 5 MB.';
+      case 'invalid_image':
+        return 'Choose a valid JPEG or PNG image.';
+      case 'image_required':
+        return 'Choose a photo first.';
+      case 'media_not_configured':
+        return 'Photo uploads are not available right now.';
+      case 'cannot_follow_self':
+        return 'You cannot follow yourself.';
+      case 'not_found':
+        return 'That profile or post was not found.';
+      default:
+        return 'Could not complete the request. Please try again.';
+    }
+  }
+}
+
+class SocialException implements Exception {
+  final String message;
+  const SocialException(this.message);
+  @override
+  String toString() => message;
+}

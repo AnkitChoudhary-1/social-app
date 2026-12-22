@@ -36,32 +36,44 @@ void main() {
   setUp(() {
     store = MemoryStore();
     calls = [];
+    const profileJson =
+        '{"user_id":"u1","username":"alice","display_name":"Alice","bio":"","follower_count":0,"following_count":0,"post_count":0,"is_following":false,"is_me":true}';
     api = AuthApi(
         baseUri: Uri.https('example.test'),
         sessions: store,
         client: MockClient((r) async {
           calls.add(r);
-          switch (r.url.pathSegments.last) {
-            case 'login':
-            case 'refresh':
-              return http.Response(
-                  '{"access_token":"a","refresh_token":"r"}', 200);
-            case 'sessions':
-              return r.headers['Authorization'] == 'Bearer a'
-                  ? http.Response(
-                      '{"sessions":[{"id":"phone","user_agent":"Test phone","created_at":"2026-01-01"}]}',
-                      200)
-                  : http.Response('{}', 401);
-            case 'signup':
-            case 'request':
+          if (r.url.path == '/v1/auth/login' ||
+              r.url.path == '/v1/auth/refresh') {
+            return http.Response(
+                '{"access_token":"a","refresh_token":"r"}', 200);
+          }
+          switch (r.url.path) {
+            case '/v1/auth/signup':
+            case '/v1/auth/password-reset/request':
               return http.Response('{}', 202);
-            case 'complete':
-            case 'verify-email':
+            case '/v1/auth/password-reset/complete':
+            case '/v1/auth/verify-email':
               return http.Response('{}', 200);
-            case 'phone':
-            case 'logout-all':
-            case 'logout':
+            case '/v1/auth/logout':
               return http.Response('', 204);
+          }
+          if (r.headers['Authorization'] != 'Bearer a') {
+            return http.Response('{"error":"unauthorized"}', 401);
+          }
+          switch (r.url.path) {
+            case '/v1/auth/sessions':
+              return http.Response(
+                  '{"sessions":[{"id":"phone","user_agent":"Test phone","created_at":"2026-01-01"}]}',
+                  200);
+            case '/v1/auth/sessions/phone':
+            case '/v1/auth/logout-all':
+              return http.Response('', 204);
+            case '/v1/feed':
+            case '/v1/profiles/alice/posts':
+              return http.Response('{"posts":[]}', 200);
+            case '/v1/me':
+              return http.Response(profileJson, 200);
             default:
               return http.Response('{}', 404);
           }
@@ -99,6 +111,7 @@ void main() {
     expect(jsonDecode(calls.last.body), {'token': 'sample-code'});
     expect(find.text('Welcome back'), findsOneWidget);
   });
+
   testWidgets('reset sends code and new password and returns to login',
       (t) async {
     await start(t);
@@ -114,33 +127,53 @@ void main() {
     expect(find.text('Welcome back'), findsOneWidget);
     expect(store.access, isNull);
   });
-  testWidgets('login, revoke and sign out everywhere', (t) async {
+
+  testWidgets('login opens feed, profile sessions, revoke and sign out',
+      (t) async {
     await start(t);
     await enter(t, 'email', 'user@example.com');
     await enter(t, 'password', 'long test password');
     await tap(t, 'Sign in');
+    expect(find.text('Your feed is empty'), findsOneWidget);
+    expect(store.refresh, 'r');
+
+    await t.tap(find.byIcon(CupertinoIcons.person));
+    await t.pumpAndSettle();
+    expect(find.text('@alice'), findsWidgets);
+
+    await tap(t, 'Active sessions');
     expect(find.textContaining('Test phone'), findsOneWidget);
     await tap(t, 'Revoke session');
     await tap(t, 'Confirm');
-    expect(calls.where((r) => r.method == 'DELETE').single.url.path,
-        '/v1/auth/sessions/phone');
+    expect(
+        calls
+            .where((r) =>
+                r.method == 'DELETE' && r.url.path == '/v1/auth/sessions/phone')
+            .length,
+        1);
     await tap(t, 'Sign out everywhere');
     await tap(t, 'Confirm');
     expect(store.refresh, isNull);
     expect(store.access, isNull);
     expect(find.text('Welcome back'), findsOneWidget);
   });
+
   testWidgets(
-      'restore renews expired access then logs out locally and remotely',
+      'restore renews expired access then profile sign out clears tokens',
       (t) async {
     store.refresh = 'old';
     store.access = 'expired';
     await start(t);
     expect(store.refresh, 'r');
-    expect(find.text('Active sessions'), findsOneWidget);
+    expect(find.text('Your feed is empty'), findsOneWidget);
+    await t.tap(find.byIcon(CupertinoIcons.person));
+    await t.pumpAndSettle();
+    expect(find.text('@alice'), findsWidgets);
     await tap(t, 'Sign out');
     await tap(t, 'Confirm');
     expect(calls.last.url.path, '/v1/auth/logout');
     expect(store.refresh, isNull);
+    expect(store.access, isNull);
+    expect(find.text('Welcome back'), findsOneWidget);
   });
 }

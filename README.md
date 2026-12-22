@@ -1,10 +1,10 @@
 # Social App
 
-Flutter Cupertino client and Go/PostgreSQL authentication backend for an Instagram-style social app.
+Flutter Cupertino client and Go/PostgreSQL backend for an Instagram-style social app.
 
 ## Current milestone
 
-Authentication is implemented and deployed end to end:
+Authentication and the social core are implemented:
 
 - Email/password signup with single-use email verification codes
 - Login with short-lived access tokens (10 minutes) and rotating refresh tokens (30 days)
@@ -12,10 +12,32 @@ Authentication is implemented and deployed end to end:
 - Active-session listing, individual session revocation, logout, and logout-all
 - Refresh-token replay detection that revokes the whole session set
 - Argon2id password hashing, hashed opaque tokens, database-backed rate limits, and SMTP/Resend delivery
-- Flutter Cupertino flows for signup, verification, reset, login, active sessions, and secure token storage
+- Automatic profiles (default username `user_<16 hex>`), editable username, display name, and bio
+- Idempotent follow/unfollow and follower/following/post counts
+- Posts with one JPEG/PNG image (up to 5 MB, validated dimensions) plus a caption of up to 2,200 characters
+- Following feed (self plus followed accounts) ordered newest first with keyset cursor pagination
+- Private Altare U3 media bucket with short-lived presigned image URLs
+- Flutter Cupertino flows for signup, verification, reset, login, home feed, create post, profiles, follow/unfollow, profile editing, post deletion, active sessions, and secure token storage
 - Automatic Flutter access-token renewal and startup session restoration
 
 Validation passes with `go test ./...`, `go vet ./...`, `flutter analyze`, and `flutter test`. PostgreSQL integration tests pass against a disposable PostgreSQL 18 instance with `TEST_DATABASE_URL` set.
+
+### Social API
+
+All social endpoints require `Authorization: Bearer <access_token>`:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/v1/me` | Current profile |
+| `PATCH` | `/v1/me` | Update `username`, `display_name`, or `bio` |
+| `GET` | `/v1/profiles/{username}` | Profile and relationship state |
+| `POST` / `DELETE` | `/v1/profiles/{username}/follow` | Follow or unfollow (idempotent, `204`) |
+| `GET` | `/v1/profiles/{username}/posts?limit=&cursor=` | A user's posts |
+| `GET` | `/v1/feed?limit=&cursor=` | Self + followed accounts feed |
+| `POST` | `/v1/posts` | Create a post from `multipart/form-data` with `image` and optional `caption` |
+| `DELETE` | `/v1/posts/{id}` | Delete an owned post and its media |
+
+Page size defaults to 20 (maximum 50). Feed cursors are opaque keyset tokens ordered by `(created_at, id)` descending.
 
 ## Live API
 
@@ -25,6 +47,7 @@ Validation passes with `go test ./...`, `go vet ./...`, `flutter analyze`, and `
 - Docker App: `social-app-api` in Prague (`cz-prg`), 512 MB RAM, 50% CPU, 5 GB disk
 - Database: Altare managed PostgreSQL `social-app-db` in Asia, 256 MB RAM, 50% CPU, 1 GB disk
 - Database credentials: injected into the app by Altare with `sslmode=require`, stored in the platform's encrypted variables
+- Media: private Altare U3 bucket `social-app-media` (Europe), attached to the app with encrypted S3 credentials; image URLs are presigned for 24 hours
 - Image: `ghcr.io/ankitchoudhary-1/social-app-api:latest`, built and published by GitHub Actions
 - Email: DNSExit SMTP relay (`relay.dnsexit.com:587`, STARTTLS) from `Social App <noreply@isolate.work.gd>` using encrypted `SMTP_*` variables
 - Sending domain: `isolate.work.gd` from DNSExit with SPF (`v=spf1 include:dnsexit.com -all`), DKIM (`relay._domainkey`), and DMARC (`p=none`) configured
@@ -57,11 +80,12 @@ The API reads secrets from the environment; never commit them.
 | `RESEND_API_KEY` | Optional Resend sending API key. When set, Resend is used instead of SMTP. |
 | `RESEND_FROM` | Verified Resend sender, for example `Social App <noreply@your-domain>`. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | TLS SMTP delivery when Resend is not configured (production uses DNSExit: `relay.dnsexit.com`, port `587`, sender `Social App <noreply@isolate.work.gd>`). |
+| `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_FORCE_PATH_STYLE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | U3/S3-compatible media storage (injected by `altr u3 attach social-app-media social-app-api`; the bucket is private and images are served via presigned URLs). Without these variables, image posting is disabled and social endpoints return `media_not_configured` for uploads. |
 | `LISTEN_ADDR` | API listen address (default `:8080`). |
 | `MIGRATIONS_DIR` | Migration directory (default `migrations`; container image uses `/app/migrations`). |
 | `TRUST_PROXY` | Set to `1` only behind a reverse proxy that manages `X-Forwarded-For` (enabled in the production image). |
 
-If `DATABASE_URL` or email delivery is not configured, authentication endpoints return `authentication_not_configured` instead of accepting credentials.
+If `DATABASE_URL` or email delivery is not configured, authentication endpoints return `authentication_not_configured` instead of accepting credentials. If media storage is not configured, image uploads return `media_not_configured`.
 
 ## Flutter client
 

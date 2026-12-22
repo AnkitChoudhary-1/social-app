@@ -26,6 +26,16 @@ The backend refuses authentication when PostgreSQL or SMTP is not configured. It
 
 The PostgreSQL integration test is opt-in through `TEST_DATABASE_URL` and passes against a disposable local PostgreSQL 18 instance. It truncates only the test database tables and does not touch the system database.
 
+## Social core security contract
+
+- Every social endpoint requires a valid access token; ownership is checked for post deletion, and profile/post visibility joins active users.
+- Profiles are created automatically by a database trigger and backfilled for existing users; usernames are case-insensitive unique `CITEXT` constrained to `^[a-z0-9_]{3,30}$`. Display names and bios are length-limited server-side and in the client.
+- Follow/unfollow is idempotent, self-follow is rejected, and follow state is derived from the authenticated viewer. Write endpoints carry per-user database-backed rate limits.
+- Image uploads accept only `multipart/form-data` with a single JPEG or PNG up to 5 MB. The server validates magic bytes, decodes image config dimensions, generates random object keys, and rejects oversized bodies before reading them fully.
+- Images live in a private Altare U3 bucket. The API never grants public bucket access; it returns freshly generated presigned S3 URLs (24-hour lifetime, path-style SigV4) so media is only readable through short-lived links. Uploads and deletes use encrypted credentials injected into the app only.
+- Feed and per-user post lists use keyset cursor pagination on `(created_at, id)` with a bounded page size to avoid offset scans and deep-page cost at 1,000–2,000 users.
+- Deleting a post removes its database row and best-effort deletes the stored image; failed storage cleanup is logged without exposing object contents or credentials.
+
 ## Deployment verification
 
 Deployed at `https://social-app-api.go.altare.global` as an Altare Docker App with managed PostgreSQL and DNSExit SMTP relay delivery from `Social App <noreply@isolate.work.gd>`.

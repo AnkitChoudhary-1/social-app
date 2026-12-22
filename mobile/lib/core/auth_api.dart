@@ -22,6 +22,19 @@ class AuthApi {
     }
   }
 
+  Future<http.Response> _perform(
+      http.BaseRequest request, Duration timeout) async {
+    final response = await client
+        .send(request)
+        .then(http.Response.fromStream)
+        .timeout(timeout);
+    if (response.statusCode == 429)
+      throw const AuthException('Too many attempts. Please try again later.');
+    if (response.statusCode >= 500)
+      throw const AuthException('Service unavailable. Please try again later.');
+    return response;
+  }
+
   Future<http.Response> _send(String method, String path,
       {String? access, Map<String, String>? body}) async {
     final request = http.Request(method, baseUri.resolve('/v1/auth/$path'))
@@ -29,15 +42,64 @@ class AuthApi {
     request.headers.addAll(_jsonHeaders);
     if (access != null) request.headers['Authorization'] = 'Bearer $access';
     if (body != null) request.body = jsonEncode(body);
-    final response = await client
-        .send(request)
-        .then(http.Response.fromStream)
-        .timeout(const Duration(seconds: 16));
-    if (response.statusCode == 429)
-      throw const AuthException('Too many attempts. Please try again later.');
-    if (response.statusCode >= 500)
-      throw const AuthException('Service unavailable. Please try again later.');
-    return response;
+    return _perform(request, const Duration(seconds: 16));
+  }
+
+  Future<http.Response> authorizedRequest(String method, String path,
+      {Map<String, String>? headers,
+      List<int>? bodyBytes,
+      Duration timeout = const Duration(seconds: 16)}) {
+    return _authorizedSend((access) {
+      final request = http.Request(method, baseUri.resolve(path))
+        ..followRedirects = false;
+      request.headers['Accept'] = 'application/json';
+      if (bodyBytes != null &&
+          !(headers?.keys.any((key) => key.toLowerCase() == 'content-type') ??
+              false)) {
+        request.headers['Content-Type'] = 'application/json';
+      }
+      if (headers != null) request.headers.addAll(headers);
+      if (access != null) request.headers['Authorization'] = 'Bearer $access';
+      if (bodyBytes != null) request.bodyBytes = bodyBytes;
+      return request;
+    }, timeout);
+  }
+
+  Future<http.Response> authorizedMultipart(String path,
+      {required Map<String, String> fields,
+      required String fileField,
+      required List<int> fileBytes,
+      required String filename,
+      Duration timeout = const Duration(seconds: 30)}) {
+    return _authorizedSend((access) {
+      final request = http.MultipartRequest('POST', baseUri.resolve(path))
+        ..followRedirects = false;
+      request.headers['Accept'] = 'application/json';
+      if (access != null) request.headers['Authorization'] = 'Bearer $access';
+      request.fields.addAll(fields);
+      request.files.add(http.MultipartFile.fromBytes(fileField, fileBytes,
+          filename: filename));
+      return request;
+    }, timeout);
+  }
+
+  Future<http.Response> _authorizedSend(
+      http.BaseRequest Function(String? access) build, Duration timeout) async {
+    final previous = await sessions.readAccessToken();
+    if (previous != null) {
+      final response = await _perform(build(previous), timeout);
+      if (response.statusCode != 401) return response;
+    }
+    final latest = await sessions.readAccessToken();
+    final access = latest != null && latest != previous
+        ? latest
+        : await refreshAccessToken();
+    final retry = await _perform(build(access), timeout);
+    if (retry.statusCode == 401) {
+      await sessions.clearAll();
+      throw const SessionExpired();
+    }
+    return retry;
   }
 
   Future<void> login(String email, String password) async {
@@ -153,6 +215,9 @@ class AuthApi {
     }
     return retry;
   }
+
+  Future<String> refreshAccessToken() =>
+      _refreshing ??= _rotate().whenComplete(() => _refreshing = null);
 
   Future<void> _saveTokens(Map<String, dynamic> body) async {
     final access = body['access_token'], refresh = body['refresh_token'];

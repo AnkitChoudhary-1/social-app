@@ -1,14 +1,14 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart';
 import '../../core/auth_api.dart';
+import '../social/home_shell.dart';
 
 enum _Mode {
   login('Welcome back', 'Sign in'),
   signup('Create your account', 'Create account'),
   verify('Verify email', 'Verify code'),
   forgot('Forgot your password?', 'Send reset code'),
-  reset('Reset password', 'Save new password'),
-  devices('Active sessions', 'Refresh sessions');
+  reset('Reset password', 'Save new password');
 
   const _Mode(this.title, this.action);
   final String title, action;
@@ -27,9 +27,8 @@ class _AuthScreenState extends State<AuthScreen> {
       code = TextEditingController();
   late final AuthApi api;
   var mode = _Mode.login;
-  bool busy = false, hidden = true, configured = true;
+  bool busy = false, hidden = true, configured = true, handedOff = false;
   String notice = '';
-  List<Map<String, dynamic>> devices = [];
 
   @override
   void initState() {
@@ -50,15 +49,15 @@ class _AuthScreenState extends State<AuthScreen> {
     }
     _run(() async {
       if (await api.sessions.readRefreshToken() != null && mounted) {
-        _go(_Mode.devices);
-        await _load();
+        await api.refreshAccessToken();
+        _openHome();
       }
     });
   }
 
   @override
   void dispose() {
-    if (configured && widget.api == null) api.client.close();
+    if (configured && widget.api == null && !handedOff) api.client.close();
     email.dispose();
     password.dispose();
     code.dispose();
@@ -73,8 +72,15 @@ class _AuthScreenState extends State<AuthScreen> {
       mode = next;
       hidden = true;
       notice = message;
-      devices = [];
     });
+  }
+
+  void _openHome() {
+    if (!mounted) return;
+    handedOff = true;
+    Navigator.of(context).pushReplacement(
+      CupertinoPageRoute(builder: (_) => HomeShell(api: api)),
+    );
   }
 
   Future<void> _run(Future<void> Function() task) async {
@@ -96,16 +102,11 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
-  Future<void> _load() async {
-    devices = await api.sessionsList();
-  }
-
   bool get needsCode => mode == _Mode.verify || mode == _Mode.reset;
   bool get needsPassword =>
       mode == _Mode.login || mode == _Mode.signup || mode == _Mode.reset;
   Future<void> _submit() async {
     FocusManager.instance.primaryFocus?.unfocus();
-    if (mode == _Mode.devices) return _load();
     if (!needsCode && !RegExp(r'^[^@\s]+@[^@\s]+$').hasMatch(email.text.trim()))
       throw const AuthException('Enter your email address.');
     if (needsCode && code.text.trim().isEmpty)
@@ -117,8 +118,7 @@ class _AuthScreenState extends State<AuthScreen> {
     switch (mode) {
       case _Mode.login:
         await api.login(email.text, password.text);
-        _go(_Mode.devices);
-        await _load();
+        _openHome();
       case _Mode.signup:
         await api.signup(email.text, password.text);
         _go(_Mode.verify,
@@ -132,34 +132,11 @@ class _AuthScreenState extends State<AuthScreen> {
       case _Mode.reset:
         await api.completePasswordReset(code.text, password.text);
         _go(_Mode.login, 'Password updated. Sign in again.');
-      case _Mode.devices:
-        break;
     }
   }
 
   Widget _link(String label, _Mode to) => CupertinoButton(
       onPressed: busy ? null : () => _go(to), child: Text(label));
-  Widget _sessionAction(String label, Future<void> Function() action) =>
-      CupertinoButton(
-          onPressed: busy
-              ? null
-              : () async {
-                  final yes = await showCupertinoDialog<bool>(
-                      context: context,
-                      builder: (ctx) => CupertinoAlertDialog(
-                              title: Text('$label?'),
-                              actions: [
-                                CupertinoDialogAction(
-                                    onPressed: () => Navigator.pop(ctx, false),
-                                    child: const Text('Cancel')),
-                                CupertinoDialogAction(
-                                    isDestructiveAction: true,
-                                    onPressed: () => Navigator.pop(ctx, true),
-                                    child: const Text('Confirm'))
-                              ]));
-                  if (yes == true && mounted) await _run(action);
-                },
-          child: Text(label));
 
   @override
   Widget build(BuildContext context) {
@@ -185,74 +162,52 @@ class _AuthScreenState extends State<AuthScreen> {
                             child: Padding(
                                 padding: const EdgeInsets.only(bottom: 16),
                                 child: Text(notice))),
-                      if (mode == _Mode.devices) ...[
-                        for (final device in devices)
-                          CupertinoFormSection.insetGrouped(children: [
-                            Padding(
-                                padding: const EdgeInsets.all(16),
-                                child: Text(
-                                    '${device['user_agent'] == '' ? 'Unknown device' : device['user_agent']}\nSigned in: ${device['created_at']}')),
-                            _sessionAction('Revoke session', () async {
-                              await api.revokeSession(device['id'] as String);
-                              await _load();
-                            })
-                          ]),
-                        _sessionAction('Sign out', () async {
-                          await api.logout();
-                          _go(_Mode.login);
-                        }),
-                        _sessionAction('Sign out everywhere', () async {
-                          await api.logoutAll();
-                          _go(_Mode.login);
-                        }),
-                      ] else ...[
-                        if (needsCode) ...[
-                          Text(mode == _Mode.verify
-                              ? 'Paste your verification code within 24 hours.'
-                              : 'Paste your reset code within 30 minutes and choose a new password.'),
-                          const SizedBox(height: 12),
-                          CupertinoTextField(
-                              key: const ValueKey('code'),
-                              enabled: !busy,
-                              controller: code,
-                              placeholder: 'Email code',
-                              autocorrect: false,
-                              enableSuggestions: false,
-                              obscureText: true,
-                              padding: const EdgeInsets.all(16))
-                        ] else
-                          CupertinoTextField(
-                              key: const ValueKey('email'),
-                              enabled: !busy,
-                              controller: email,
-                              keyboardType: TextInputType.emailAddress,
-                              autofillHints: const [AutofillHints.email],
-                              autocorrect: false,
-                              placeholder: 'Email',
-                              padding: const EdgeInsets.all(16)),
-                        if (needsPassword) ...[
-                          const SizedBox(height: 12),
-                          CupertinoTextField(
-                              key: const ValueKey('password'),
-                              controller: password,
-                              enabled: !busy,
-                              obscureText: hidden,
-                              autocorrect: false,
-                              enableSuggestions: false,
-                              autofillHints: [
-                                mode == _Mode.login
-                                    ? AutofillHints.password
-                                    : AutofillHints.newPassword
-                              ],
-                              placeholder: mode == _Mode.login
-                                  ? 'Password'
-                                  : 'Password (12+ characters)',
-                              padding: const EdgeInsets.all(16),
-                              suffix: CupertinoButton(
-                                  onPressed: () =>
-                                      setState(() => hidden = !hidden),
-                                  child: Text(hidden ? 'Show' : 'Hide')))
-                        ]
+                      if (needsCode) ...[
+                        Text(mode == _Mode.verify
+                            ? 'Paste your verification code within 24 hours.'
+                            : 'Paste your reset code within 30 minutes and choose a new password.'),
+                        const SizedBox(height: 12),
+                        CupertinoTextField(
+                            key: const ValueKey('code'),
+                            enabled: !busy,
+                            controller: code,
+                            placeholder: 'Email code',
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            obscureText: true,
+                            padding: const EdgeInsets.all(16))
+                      ] else
+                        CupertinoTextField(
+                            key: const ValueKey('email'),
+                            enabled: !busy,
+                            controller: email,
+                            keyboardType: TextInputType.emailAddress,
+                            autofillHints: const [AutofillHints.email],
+                            autocorrect: false,
+                            placeholder: 'Email',
+                            padding: const EdgeInsets.all(16)),
+                      if (needsPassword) ...[
+                        const SizedBox(height: 12),
+                        CupertinoTextField(
+                            key: const ValueKey('password'),
+                            controller: password,
+                            enabled: !busy,
+                            obscureText: hidden,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            autofillHints: [
+                              mode == _Mode.login
+                                  ? AutofillHints.password
+                                  : AutofillHints.newPassword
+                            ],
+                            placeholder: mode == _Mode.login
+                                ? 'Password'
+                                : 'Password (12+ characters)',
+                            padding: const EdgeInsets.all(16),
+                            suffix: CupertinoButton(
+                                onPressed: () =>
+                                    setState(() => hidden = !hidden),
+                                child: Text(hidden ? 'Show' : 'Hide')))
                       ],
                       const SizedBox(height: 24),
                       CupertinoButton.filled(
@@ -267,7 +222,7 @@ class _AuthScreenState extends State<AuthScreen> {
                       ],
                       if (mode == _Mode.forgot)
                         _link('I have a reset code', _Mode.reset),
-                      if (mode != _Mode.devices && mode != _Mode.login)
+                      if (mode != _Mode.login)
                         _link('Back to sign in', _Mode.login),
                     ])))));
   }
