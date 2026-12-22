@@ -33,14 +33,14 @@ func (m Mailer) send(email, token, subject, screen, lifetime string) error {
 	if err != nil {
 		return err
 	}
+	message := "Paste this code into Social App under " + screen + ". It expires in " + lifetime + ":\r\n\r\n" + token + "\r\n\r\nIf you did not request this, ignore this email. Never share this code.\r\n"
+	if m.APIKey != "" {
+		return m.sendResend(email, subject, message)
+	}
 	body := "From: " + m.From + "\r\n" +
 		"To: " + email + "\r\n" +
 		"Subject: " + subject + "\r\n" +
-		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
-		"Paste this code into Social App under " + screen + ". It expires in " + lifetime + ":\r\n\r\n" + token + "\r\n\r\nIf you did not request this, ignore this email. Never share this code.\r\n"
-	if m.APIKey != "" {
-		return m.sendResend(email, subject, body)
-	}
+		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" + message
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(m.Host, m.Port), 3*time.Second)
 	if err != nil {
 		return err

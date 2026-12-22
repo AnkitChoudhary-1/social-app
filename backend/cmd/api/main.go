@@ -25,9 +25,10 @@ const (
 )
 
 type server struct {
-	logger *slog.Logger
-	auth   *auth.Service
-	mailer auth.Mailer
+	logger     *slog.Logger
+	auth       *auth.Service
+	mailer     auth.Mailer
+	trustProxy bool
 }
 
 type credentials struct {
@@ -41,7 +42,7 @@ type apiError struct {
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	s := &server{logger: logger}
+	s := &server{logger: logger, trustProxy: os.Getenv("TRUST_PROXY") == "1"}
 	s.mailer = auth.Mailer{APIKey: os.Getenv("RESEND_API_KEY"), From: os.Getenv("RESEND_FROM"), Host: os.Getenv("SMTP_HOST"), Port: os.Getenv("SMTP_PORT"), Username: os.Getenv("SMTP_USERNAME"), Password: os.Getenv("SMTP_PASSWORD")}
 	if os.Getenv("DATABASE_URL") != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -105,7 +106,7 @@ func (s *server) signup(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
-	allowed, err := s.auth.Allow(ctx, rateBucket("signup-ip", r.RemoteAddr), 5, 15*time.Minute)
+	allowed, err := s.auth.Allow(ctx, rateBucket("signup-ip", s.clientIP(r)), 5, 15*time.Minute)
 	if err != nil || !allowed {
 		writeError(w, http.StatusTooManyRequests, "try_again_later")
 		return
@@ -132,13 +133,13 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
-	ipAllowed, ipErr := s.auth.Allow(ctx, rateBucket("login-ip", r.RemoteAddr), 20, 15*time.Minute)
+	ipAllowed, ipErr := s.auth.Allow(ctx, rateBucket("login-ip", s.clientIP(r)), 20, 15*time.Minute)
 	accountAllowed, accountErr := s.auth.Allow(ctx, rateBucket("login-account", input.Email), 10, 15*time.Minute)
 	if ipErr != nil || accountErr != nil || !ipAllowed || !accountAllowed {
 		writeError(w, http.StatusTooManyRequests, "try_again_later")
 		return
 	}
-	result, err := s.auth.Login(ctx, input.Email, input.Password, r.UserAgent(), r.RemoteAddr)
+	result, err := s.auth.Login(ctx, input.Email, input.Password, r.UserAgent(), s.clientIP(r))
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "invalid_credentials")
 		return
@@ -162,7 +163,7 @@ func (s *server) refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
-	result, err := s.auth.Refresh(ctx, input.RefreshToken, r.UserAgent(), r.RemoteAddr)
+	result, err := s.auth.Refresh(ctx, input.RefreshToken, r.UserAgent(), s.clientIP(r))
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "invalid_refresh_token")
 		return
@@ -201,7 +202,7 @@ func (s *server) resetRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
-	allowed, err := s.auth.Allow(ctx, rateBucket("reset-ip", r.RemoteAddr), 5, 15*time.Minute)
+	allowed, err := s.auth.Allow(ctx, rateBucket("reset-ip", s.clientIP(r)), 5, 15*time.Minute)
 	if err != nil || !allowed {
 		writeError(w, http.StatusTooManyRequests, "try_again_later")
 		return
@@ -365,6 +366,31 @@ func bearer(r *http.Request) string {
 		return strings.TrimSpace(value[7:])
 	}
 	return ""
+}
+
+// clientIP returns the public client address for rate limiting and session
+// metadata. Forwarded headers are trusted only when the app runs behind a
+// proxy that overwrites or appends X-Forwarded-For.
+func (s *server) clientIP(r *http.Request) string {
+	if s.trustProxy {
+		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
+			parts := strings.Split(forwarded, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				candidate := strings.TrimSpace(parts[i])
+				if host, _, err := net.SplitHostPort(candidate); err == nil {
+					candidate = host
+				}
+				candidate = strings.Trim(candidate, "[]")
+				if net.ParseIP(candidate) != nil {
+					return candidate
+				}
+			}
+		}
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 func rateBucket(kind, value string) string {
