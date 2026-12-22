@@ -11,6 +11,7 @@ import 'package:social_app/features/social/comments_screen.dart';
 import 'package:social_app/features/social/create_post_screen.dart';
 import 'package:social_app/features/social/discover_screen.dart';
 import 'package:social_app/features/social/feed_screen.dart';
+import 'package:social_app/features/social/notifications_screen.dart';
 import 'package:social_app/features/social/profile_screen.dart';
 
 class MemoryStore implements SessionStore {
@@ -442,5 +443,132 @@ void main() {
     final body = latin1.decode(upload!.bodyBytes, allowInvalid: true);
     expect(body, contains('Sunset'));
     expect(body, contains('test.png'));
+  });
+
+  testWidgets('notifications render, mark one and all read', (t) async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    final readBodies = <String>[];
+    var readAll = false;
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        final path = r.url.path;
+        if (path == '/v1/notifications' && r.method == 'GET') {
+          return http.Response(
+              jsonEncode({
+                'notifications': [
+                  {
+                    'id': 'n1',
+                    'type': 'like',
+                    'actor': {
+                      'user_id': 'u1',
+                      'username': 'alice_1',
+                      'display_name': 'Alice'
+                    },
+                    'post': {
+                      'id': 'p1',
+                      'image_url': '',
+                      'caption': 'Sunset'
+                    },
+                    'read': readAll,
+                    'created_at': '2026-12-22T10:00:00Z',
+                  },
+                  {
+                    'id': 'n2',
+                    'type': 'comment',
+                    'actor': {
+                      'user_id': 'u1',
+                      'username': 'alice_1',
+                      'display_name': 'Alice'
+                    },
+                    'post': {
+                      'id': 'p1',
+                      'image_url': '',
+                      'caption': 'Sunset'
+                    },
+                    'comment_preview': 'nice shot',
+                    'read': readAll,
+                    'created_at': '2026-12-22T09:00:00Z',
+                  },
+                  {
+                    'id': 'n3',
+                    'type': 'follow',
+                    'actor': {
+                      'user_id': 'u2',
+                      'username': 'bob_1',
+                      'display_name': 'Bob'
+                    },
+                    'read': readAll,
+                    'created_at': '2026-12-22T08:00:00Z',
+                  },
+                ],
+              }),
+              200);
+        }
+        if (path == '/v1/notifications/unread-count') {
+          return http.Response(jsonEncode({'count': readAll ? 0 : 3}), 200);
+        }
+        if (path == '/v1/notifications/read' && r.method == 'POST') {
+          final body = utf8.decode(r.bodyBytes);
+          readBodies.add(body);
+          if (body.contains('"id"')) {
+            return http.Response('', 204);
+          }
+          readAll = true;
+          return http.Response('', 204);
+        }
+        if (path == '/v1/profiles/bob_1') {
+          return http.Response(
+              jsonEncode({
+                'user_id': 'u2',
+                'username': 'bob_1',
+                'display_name': 'Bob',
+                'bio': '',
+                'follower_count': 0,
+                'following_count': 0,
+                'post_count': 0,
+                'is_following': false,
+                'is_me': false,
+              }),
+              200);
+        }
+        if (path == '/v1/profiles/bob_1/posts') {
+          return http.Response(jsonEncode({'posts': []}), 200);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+    final unreadChanges = <int>[];
+    await t.pumpWidget(CupertinoApp(
+      home: NotificationsScreen(
+        api: api,
+        onSessionExpired: () {},
+        onUnreadChanged: unreadChanges.add,
+      ),
+    ));
+    await t.pumpAndSettle();
+    expect(find.text('Alice · liked your post'), findsOneWidget);
+    expect(find.text('Alice · commented: “nice shot”'), findsOneWidget);
+    expect(find.text('Bob · started following you'), findsOneWidget);
+    expect(unreadChanges.last, 3);
+    expect(find.byKey(const ValueKey('notifications-mark-all')), findsOneWidget);
+
+    // Tapping a follow notification marks it read and opens the actor's profile.
+    await t.tap(find.byKey(const ValueKey('notification-n3')));
+    await t.pumpAndSettle();
+    expect(readBodies.any((body) => body.contains('"n3"')), isTrue);
+    expect(unreadChanges.last, 2);
+    expect(find.text('Bob'), findsWidgets);
+
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('notifications-mark-all')));
+    await t.pumpAndSettle();
+    expect(readBodies.any((body) => body == '{}'), isTrue);
+    expect(unreadChanges.last, 0);
+    expect(find.byKey(const ValueKey('notifications-mark-all')), findsNothing);
   });
 }

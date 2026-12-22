@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"social-app/backend/internal/social"
@@ -386,6 +389,34 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, target any) bool {
+	if r.Body == nil {
+		return true
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<10))
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large")
+		} else {
+			writeError(w, http.StatusBadRequest, "invalid_request")
+		}
+		return false
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return true
+	}
+	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+		writeError(w, http.StatusUnsupportedMediaType, "json_required")
+		return false
+	}
+	if err := json.Unmarshal(body, target); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return false
+	}
+	return true
+}
+
 func (s *server) searchUsers(w http.ResponseWriter, r *http.Request) {
 	userID, ok := s.requireSocialUser(w, r)
 	if !ok {
@@ -407,4 +438,68 @@ func (s *server) searchUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, page)
+}
+
+func (s *server) notifications(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "notify-user", userID, 600, 15*time.Minute) {
+		return
+	}
+	limit, cursor, err := parsePageQuery(r)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	page, err := s.social.Notifications(ctx, userID, cursor, limit)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (s *server) unreadNotificationCount(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "notify-user", userID, 600, 15*time.Minute) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	count, err := s.social.UnreadNotificationCount(ctx, userID)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int64{"count": count})
+}
+
+func (s *server) markNotificationsRead(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "notify-user", userID, 600, 15*time.Minute) {
+		return
+	}
+	var input struct {
+		ID string `json:"id"`
+	}
+	if !decodeOptionalJSONBody(w, r, &input) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	if err := s.social.MarkNotificationsRead(ctx, userID, input.ID); err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

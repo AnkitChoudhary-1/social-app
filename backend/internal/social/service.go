@@ -93,6 +93,27 @@ type UserPage struct {
 	NextCursor string    `json:"next_cursor,omitempty"`
 }
 
+type NotificationPost struct {
+	ID       string `json:"id"`
+	ImageURL string `json:"image_url"`
+	Caption  string `json:"caption"`
+}
+
+type Notification struct {
+	ID             string            `json:"id"`
+	Type           string            `json:"type"`
+	Actor          Author            `json:"actor"`
+	Post           *NotificationPost `json:"post,omitempty"`
+	CommentPreview string            `json:"comment_preview,omitempty"`
+	Read           bool              `json:"read"`
+	CreatedAt      time.Time         `json:"created_at"`
+}
+
+type NotificationPage struct {
+	Notifications []Notification `json:"notifications"`
+	NextCursor    string         `json:"next_cursor,omitempty"`
+}
+
 type pageCursor struct {
 	CreatedAt time.Time
 	ID        string
@@ -295,7 +316,18 @@ func (s *Service) Follow(ctx context.Context, viewerID, username string) error {
 	if target == viewerID {
 		return ErrCannotFollowSelf
 	}
-	_, err = s.DB.Exec(ctx, `INSERT INTO follows(follower_id, following_id) VALUES($1, $2) ON CONFLICT (follower_id, following_id) DO NOTHING`, viewerID, target)
+	_, err = s.DB.Exec(ctx, `
+WITH followed AS (
+  INSERT INTO follows(follower_id, following_id) VALUES($1, $2)
+  ON CONFLICT (follower_id, following_id) DO NOTHING
+  RETURNING follower_id, following_id
+), notified AS (
+  INSERT INTO notifications(recipient_id, actor_id, type)
+  SELECT following_id, follower_id, 'follow' FROM followed
+  WHERE following_id <> follower_id
+  ON CONFLICT DO NOTHING
+)
+SELECT count(*) FROM followed`, viewerID, target)
 	return err
 }
 
@@ -304,7 +336,15 @@ func (s *Service) Unfollow(ctx context.Context, viewerID, username string) error
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.Exec(ctx, `DELETE FROM follows WHERE follower_id = $1 AND following_id = $2`, viewerID, target)
+	_, err = s.DB.Exec(ctx, `
+WITH unfollowed AS (
+  DELETE FROM follows WHERE follower_id = $1 AND following_id = $2
+  RETURNING follower_id, following_id
+), cleaned AS (
+  DELETE FROM notifications
+  WHERE type = 'follow' AND actor_id = $1 AND recipient_id = $2
+)
+SELECT count(*) FROM unfollowed`, viewerID, target)
 	return err
 }
 
@@ -534,16 +574,28 @@ func (s *Service) LikePost(ctx context.Context, userID, postID string) error {
 	if !validUUID(postID) {
 		return ErrNotFound
 	}
-	tag, err := s.DB.Exec(ctx, `
-INSERT INTO post_likes(post_id, user_id)
-SELECT p.id, $2 FROM posts p
-JOIN users u ON u.id = p.user_id AND u.status = 'active'
-WHERE p.id = $1
-ON CONFLICT (post_id, user_id) DO NOTHING`, postID, userID)
+	var inserted int64
+	err := s.DB.QueryRow(ctx, `
+WITH liked AS (
+  INSERT INTO post_likes(post_id, user_id)
+  SELECT p.id, $2 FROM posts p
+  JOIN users u ON u.id = p.user_id AND u.status = 'active'
+  WHERE p.id = $1
+  ON CONFLICT (post_id, user_id) DO NOTHING
+  RETURNING post_id, user_id
+), notified AS (
+  INSERT INTO notifications(recipient_id, actor_id, type, post_id)
+  SELECT p.user_id, liked.user_id, 'like', liked.post_id
+  FROM liked
+  JOIN posts p ON p.id = liked.post_id
+  WHERE p.user_id <> liked.user_id
+  ON CONFLICT DO NOTHING
+)
+SELECT count(*) FROM liked`, postID, userID).Scan(&inserted)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
+	if inserted == 0 {
 		return s.postExists(ctx, postID)
 	}
 	return nil
@@ -553,11 +605,21 @@ func (s *Service) UnlikePost(ctx context.Context, userID, postID string) error {
 	if !validUUID(postID) {
 		return ErrNotFound
 	}
-	tag, err := s.DB.Exec(ctx, `DELETE FROM post_likes WHERE post_id = $1 AND user_id = $2`, postID, userID)
+	var removed int64
+	err := s.DB.QueryRow(ctx, `
+WITH unliked AS (
+  DELETE FROM post_likes WHERE post_id = $1 AND user_id = $2
+  RETURNING post_id, user_id
+), cleaned AS (
+  DELETE FROM notifications n
+  USING unliked
+  WHERE n.type = 'like' AND n.post_id = unliked.post_id AND n.actor_id = unliked.user_id
+)
+SELECT count(*) FROM unliked`, postID, userID).Scan(&removed)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
+	if removed == 0 {
 		return s.postExists(ctx, postID)
 	}
 	return nil
@@ -579,6 +641,13 @@ WITH inserted AS (
   JOIN users u ON u.id = p.user_id AND u.status = 'active'
   WHERE p.id = $1
   RETURNING id, post_id, user_id, body, created_at
+), notified AS (
+  INSERT INTO notifications(recipient_id, actor_id, type, post_id, comment_id)
+  SELECT p.user_id, inserted.user_id, 'comment', inserted.post_id, inserted.id
+  FROM inserted
+  JOIN posts p ON p.id = inserted.post_id
+  WHERE p.user_id <> inserted.user_id
+  ON CONFLICT DO NOTHING
 )
 SELECT i.id, i.post_id, i.body, i.created_at, pr.user_id, pr.username, pr.display_name
 FROM inserted i
@@ -743,4 +812,104 @@ LIMIT $5`, query, cursorRank, cursorUsername, viewerID, limit+1)
 		page.NextCursor = encodeSearchCursor(lastRank, lastUsername)
 	}
 	return page, nil
+}
+
+// Notifications returns the viewer's activity feed newest first, with keyset
+// pagination over (created_at, id).
+func (s *Service) Notifications(ctx context.Context, userID, rawCursor string, limit int) (NotificationPage, error) {
+	if limit < 1 || limit > MaxPageSize {
+		return NotificationPage{}, ErrInvalidLimit
+	}
+	cursor, err := decodeCursor(rawCursor)
+	if err != nil {
+		return NotificationPage{}, err
+	}
+	var cursorTime, cursorID any
+	if cursor != nil {
+		cursorTime, cursorID = cursor.CreatedAt, cursor.ID
+	}
+	rows, err := s.DB.Query(ctx, `
+SELECT n.id, n.type, n.read_at IS NOT NULL, n.created_at,
+  n.actor_id, ap.username, ap.display_name,
+  COALESCE(p.id::text, ''), COALESCE(p.image_key, ''), COALESCE(p.caption, ''),
+  COALESCE(left(c.body, 160), '')
+FROM notifications n
+JOIN profiles ap ON ap.user_id = n.actor_id
+LEFT JOIN posts p ON p.id = n.post_id
+LEFT JOIN comments c ON c.id = n.comment_id
+WHERE n.recipient_id = $1
+  AND ($2::timestamptz IS NULL OR (n.created_at, n.id) < ($2::timestamptz, $3::uuid))
+ORDER BY n.created_at DESC, n.id DESC
+LIMIT $4`, userID, cursorTime, cursorID, limit+1)
+	if err != nil {
+		return NotificationPage{}, err
+	}
+	defer rows.Close()
+	notifications := make([]Notification, 0, limit)
+	var lastCreated time.Time
+	var lastID string
+	hasMore := false
+	for rows.Next() {
+		if len(notifications) == limit {
+			hasMore = true
+			break
+		}
+		var item Notification
+		var postID, imageKey, caption string
+		if err := rows.Scan(&item.ID, &item.Type, &item.Read, &item.CreatedAt,
+			&item.Actor.UserID, &item.Actor.Username, &item.Actor.DisplayName,
+			&postID, &imageKey, &caption, &item.CommentPreview); err != nil {
+			return NotificationPage{}, err
+		}
+		if postID != "" {
+			post := &NotificationPost{ID: postID, Caption: caption}
+			if imageKey != "" {
+				post.ImageURL, err = s.mediaURL(imageKey)
+				if err != nil {
+					return NotificationPage{}, err
+				}
+			}
+			item.Post = post
+		}
+		notifications = append(notifications, item)
+		lastCreated, lastID = item.CreatedAt, item.ID
+	}
+	if err := rows.Err(); err != nil {
+		return NotificationPage{}, err
+	}
+	page := NotificationPage{Notifications: notifications}
+	if hasMore {
+		page.NextCursor = encodeCursor(lastCreated, lastID)
+	}
+	return page, nil
+}
+
+func (s *Service) UnreadNotificationCount(ctx context.Context, userID string) (int64, error) {
+	var count int64
+	err := s.DB.QueryRow(ctx, `SELECT count(*) FROM notifications WHERE recipient_id = $1 AND read_at IS NULL`, userID).Scan(&count)
+	return count, err
+}
+
+// MarkNotificationsRead marks one notification, or every notification for the
+// user when notificationID is empty.
+func (s *Service) MarkNotificationsRead(ctx context.Context, userID, notificationID string) error {
+	notificationID = strings.TrimSpace(notificationID)
+	if notificationID == "" {
+		_, err := s.DB.Exec(ctx, `UPDATE notifications SET read_at = now() WHERE recipient_id = $1 AND read_at IS NULL`, userID)
+		return err
+	}
+	if !validUUID(notificationID) {
+		return ErrNotFound
+	}
+	tag, err := s.DB.Exec(ctx, `
+UPDATE notifications
+SET read_at = COALESCE(read_at, now())
+WHERE id = $1 AND recipient_id = $2`, notificationID, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

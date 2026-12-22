@@ -443,3 +443,203 @@ func TestSocialCorePostgres(t *testing.T) {
 		t.Fatalf("feed after unfollow = %+v, %v", emptyFeed, err)
 	}
 }
+
+func TestNotificationsPostgres(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL is not configured")
+	}
+	t.Setenv("DATABASE_URL", url)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, err := database.Open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	lockConn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockConn.Release()
+	if _, err = lockConn.Exec(ctx, `SELECT pg_advisory_lock(812345678)`); err != nil {
+		t.Fatal(err)
+	}
+	defer lockConn.Exec(context.Background(), `SELECT pg_advisory_unlock(812345678)`)
+	if err = database.Migrate(ctx, pool, filepath.Join("..", "..", "migrations")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `TRUNCATE auth_rate_limits, auth_access_tokens, auth_sessions, auth_challenges, notifications, posts, follows, profiles, users CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	authSvc := &auth.Service{DB: pool}
+	signupUser := func(email string) string {
+		signup, err := authSvc.Signup(ctx, email, "correct horse battery staple")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = authSvc.VerifyEmail(ctx, signup.VerificationToken); err != nil {
+			t.Fatal(err)
+		}
+		return signup.UserID
+	}
+	aliceID := signupUser("alice@example.com")
+	bobID := signupUser("bob@example.com")
+	svc := &Service{DB: pool, Media: newMemoryMedia()}
+	aliceUsername, aliceDisplayName := "alice_1", "Alice"
+	if _, err = svc.UpdateProfile(ctx, aliceID, ProfileUpdate{Username: &aliceUsername, DisplayName: &aliceDisplayName}); err != nil {
+		t.Fatal(err)
+	}
+	bobUsername := "bob_1"
+	if _, err = svc.UpdateProfile(ctx, bobID, ProfileUpdate{Username: &bobUsername}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Follow notifications are created once and skip self actions.
+	if err = svc.Follow(ctx, aliceID, "bob_1"); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.Follow(ctx, aliceID, "bob_1"); err != nil {
+		t.Fatal(err)
+	}
+	post, err := svc.CreatePost(ctx, bobID, "bob post", samplePNG(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.LikePost(ctx, aliceID, post.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.LikePost(ctx, aliceID, post.ID); err != nil {
+		t.Fatal(err)
+	}
+	comment, err := svc.CreateComment(ctx, aliceID, post.ID, "  nice shot  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bob's own like and comment must not notify him.
+	if err = svc.LikePost(ctx, bobID, post.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.CreateComment(ctx, bobID, post.ID, "my own comment"); err != nil {
+		t.Fatal(err)
+	}
+	count, err := svc.UnreadNotificationCount(ctx, bobID)
+	if err != nil || count != 3 {
+		t.Fatalf("bob unread count = %d, %v", count, err)
+	}
+	count, err = svc.UnreadNotificationCount(ctx, aliceID)
+	if err != nil || count != 0 {
+		t.Fatalf("alice unread count = %d, %v", count, err)
+	}
+
+	// Newest first, keyset paginated, with actor, post thumbnail, and comment preview.
+	firstPage, err := svc.Notifications(ctx, bobID, "", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(firstPage.Notifications) != 2 || firstPage.NextCursor == "" {
+		t.Fatalf("first notifications page = %+v", firstPage)
+	}
+	commentNotice, likeNotice := firstPage.Notifications[0], firstPage.Notifications[1]
+	if commentNotice.Type != "comment" || commentNotice.Actor.Username != "alice_1" || commentNotice.Actor.DisplayName != "Alice" ||
+		commentNotice.Post == nil || commentNotice.Post.ID != post.ID || commentNotice.Post.ImageURL == "" || commentNotice.Post.Caption != "bob post" ||
+		commentNotice.CommentPreview != "nice shot" || commentNotice.Read {
+		t.Fatalf("comment notification = %+v", commentNotice)
+	}
+	if likeNotice.Type != "like" || likeNotice.Post == nil || likeNotice.Post.ID != post.ID || likeNotice.CommentPreview != "" || likeNotice.Read {
+		t.Fatalf("like notification = %+v", likeNotice)
+	}
+	secondPage, err := svc.Notifications(ctx, bobID, firstPage.NextCursor, 2)
+	if err != nil || len(secondPage.Notifications) != 1 || secondPage.NextCursor != "" {
+		t.Fatalf("second notifications page = %+v, %v", secondPage, err)
+	}
+	followNotice := secondPage.Notifications[0]
+	if followNotice.Type != "follow" || followNotice.Actor.Username != "alice_1" || followNotice.Post != nil || followNotice.Read {
+		t.Fatalf("follow notification = %+v", followNotice)
+	}
+	if _, err = svc.Notifications(ctx, bobID, "bad-cursor", 20); err != ErrInvalidCursor {
+		t.Fatalf("bad notifications cursor error = %v", err)
+	}
+	if _, err = svc.Notifications(ctx, bobID, "", 51); err != ErrInvalidLimit {
+		t.Fatalf("bad notifications limit error = %v", err)
+	}
+
+	// Mark one read, enforce ownership, then mark all read.
+	if err = svc.MarkNotificationsRead(ctx, bobID, commentNotice.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.MarkNotificationsRead(ctx, bobID, commentNotice.ID); err != nil {
+		t.Fatalf("idempotent mark read error = %v", err)
+	}
+	if count, err = svc.UnreadNotificationCount(ctx, bobID); err != nil || count != 2 {
+		t.Fatalf("unread after one read = %d, %v", count, err)
+	}
+	if err = svc.MarkNotificationsRead(ctx, aliceID, likeNotice.ID); err != ErrNotFound {
+		t.Fatalf("non-recipient mark read error = %v", err)
+	}
+	if err = svc.MarkNotificationsRead(ctx, bobID, "not-a-uuid"); err != ErrNotFound {
+		t.Fatalf("invalid notification id error = %v", err)
+	}
+	reloaded, err := svc.Notifications(ctx, bobID, "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range reloaded.Notifications {
+		if item.ID == commentNotice.ID && !item.Read {
+			t.Fatalf("comment notification not marked read: %+v", item)
+		}
+		if item.ID == likeNotice.ID && item.Read {
+			t.Fatalf("like notification unexpectedly read: %+v", item)
+		}
+	}
+	if err = svc.MarkNotificationsRead(ctx, bobID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.MarkNotificationsRead(ctx, bobID, ""); err != nil {
+		t.Fatalf("idempotent mark all error = %v", err)
+	}
+	if count, err = svc.UnreadNotificationCount(ctx, bobID); err != nil || count != 0 {
+		t.Fatalf("unread after mark all = %d, %v", count, err)
+	}
+
+	// Deleting a comment, unliking, and unfollowing remove their notifications.
+	if err = svc.DeleteComment(ctx, aliceID, comment.ID); err != nil {
+		t.Fatal(err)
+	}
+	remaining, err := svc.Notifications(ctx, bobID, "", 20)
+	if err != nil || len(remaining.Notifications) != 2 {
+		t.Fatalf("notifications after comment delete = %+v, %v", remaining, err)
+	}
+	if err = svc.UnlikePost(ctx, aliceID, post.ID); err != nil {
+		t.Fatal(err)
+	}
+	remaining, err = svc.Notifications(ctx, bobID, "", 20)
+	if err != nil || len(remaining.Notifications) != 1 || remaining.Notifications[0].Type != "follow" {
+		t.Fatalf("notifications after unlike = %+v, %v", remaining, err)
+	}
+	if err = svc.Unfollow(ctx, aliceID, "bob_1"); err != nil {
+		t.Fatal(err)
+	}
+	remaining, err = svc.Notifications(ctx, bobID, "", 20)
+	if err != nil || len(remaining.Notifications) != 0 || remaining.Notifications == nil {
+		t.Fatalf("notifications after unfollow = %+v, %v", remaining, err)
+	}
+
+	// Deleting a post cascades its like and comment notifications.
+	if err = svc.LikePost(ctx, aliceID, post.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.CreateComment(ctx, aliceID, post.ID, "cascade notice"); err != nil {
+		t.Fatal(err)
+	}
+	if count, err = svc.UnreadNotificationCount(ctx, bobID); err != nil || count != 2 {
+		t.Fatalf("unread before post delete = %d, %v", count, err)
+	}
+	if err = svc.DeletePost(ctx, bobID, post.ID); err != nil {
+		t.Fatal(err)
+	}
+	remaining, err = svc.Notifications(ctx, bobID, "", 20)
+	if err != nil || len(remaining.Notifications) != 0 {
+		t.Fatalf("notifications after post delete = %+v, %v", remaining, err)
+	}
+}

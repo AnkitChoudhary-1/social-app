@@ -177,6 +177,76 @@ class UserSearchPage {
       );
 }
 
+class NotificationPage {
+  final List<SocialNotification> notifications;
+  final String? nextCursor;
+
+  const NotificationPage({required this.notifications, this.nextCursor});
+
+  factory NotificationPage.fromJson(Map<String, dynamic> json) =>
+      NotificationPage(
+        notifications: ((json['notifications'] as List?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(SocialNotification.fromJson)
+            .toList(),
+        nextCursor: json['next_cursor'] as String?,
+      );
+}
+
+class SocialNotification {
+  final String id, type;
+  final String actorUserId, actorUsername, actorDisplayName;
+  final String? postId, postImageUrl, postCaption, commentPreview;
+  final bool read;
+  final DateTime? createdAt;
+
+  const SocialNotification({
+    required this.id,
+    required this.type,
+    required this.actorUserId,
+    required this.actorUsername,
+    required this.actorDisplayName,
+    this.postId,
+    this.postImageUrl,
+    this.postCaption,
+    this.commentPreview,
+    this.read = false,
+    this.createdAt,
+  });
+
+  factory SocialNotification.fromJson(Map<String, dynamic> json) {
+    final actor = (json['actor'] as Map<String, dynamic>?) ?? const {};
+    final post = json['post'] as Map<String, dynamic>?;
+    return SocialNotification(
+      id: json['id'] as String? ?? '',
+      type: json['type'] as String? ?? '',
+      actorUserId: actor['user_id'] as String? ?? '',
+      actorUsername: actor['username'] as String? ?? '',
+      actorDisplayName: actor['display_name'] as String? ?? '',
+      postId: post?['id'] as String?,
+      postImageUrl: post?['image_url'] as String?,
+      postCaption: post?['caption'] as String?,
+      commentPreview: json['comment_preview'] as String?,
+      read: json['read'] == true,
+      createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
+    );
+  }
+
+  SocialNotification copyWith({bool? read}) => SocialNotification(
+        id: id,
+        type: type,
+        actorUserId: actorUserId,
+        actorUsername: actorUsername,
+        actorDisplayName: actorDisplayName,
+        postId: postId,
+        postImageUrl: postImageUrl,
+        postCaption: postCaption,
+        commentPreview: commentPreview,
+        read: read ?? this.read,
+        createdAt: createdAt,
+      );
+}
+
 class SocialApi {
   final AuthApi auth;
   SocialApi(this.auth);
@@ -275,6 +345,29 @@ class SocialApi {
         queryParameters: {'q': query, if (cursor != null) 'cursor': cursor});
     final response = await auth.authorizedRequest('GET', uri.toString());
     return UserSearchPage.fromJson(_expect(response, 200));
+  }
+
+  Future<NotificationPage> notifications({String? cursor}) async {
+    final uri = Uri(
+        path: '/v1/notifications',
+        queryParameters: cursor == null ? null : {'cursor': cursor});
+    final response = await auth.authorizedRequest('GET', uri.toString());
+    return NotificationPage.fromJson(_expect(response, 200));
+  }
+
+  Future<int> unreadNotifications() async {
+    final response = await auth.authorizedRequest(
+        'GET', '/v1/notifications/unread-count');
+    final data = _expect(response, 200);
+    return (data['count'] as num?)?.toInt() ?? 0;
+  }
+
+  Future<void> markNotificationsRead({String? id}) async {
+    final body = <String, dynamic>{if (id != null) 'id': id};
+    final response = await auth.authorizedRequest(
+        'POST', '/v1/notifications/read',
+        bodyBytes: utf8.encode(jsonEncode(body)));
+    _expect(response, 204);
   }
 
   Future<CommentItem> addComment(String postId, String body) async {
