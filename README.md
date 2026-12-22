@@ -98,14 +98,15 @@ flutter analyze
 flutter test
 flutter run --dart-define=API_BASE_URL=http://127.0.0.1:8080
 
-# Release build using the deployed API
-flutter build apk
+# Release build using the deployed API (default)
+flutter build apk --release
+# Output: build/app/outputs/flutter-apk/app-release.apk
 
 # Release build pointing at another API
-flutter build apk --dart-define=API_BASE_URL=https://your-api-host
+flutter build apk --release --dart-define=API_BASE_URL=https://your-api-host
 ```
 
-The client rejects missing or non-HTTPS API addresses in release mode.
+The client rejects missing or non-HTTPS API addresses in release mode. The Android project uses application ID `com.ankitchoudhary.socialapp`, label `Social App`, and `INTERNET` permission; release builds currently fall back to Flutter's debug signing config. Configure a private upload keystore (`android/key.properties` + `.jks`, both ignored by git) before publishing to Google Play, and replace the default Flutter launcher icon if desired.
 
 ## Local development
 
