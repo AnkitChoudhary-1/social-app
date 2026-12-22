@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -71,15 +72,21 @@ func (s *server) writeSocialError(w http.ResponseWriter, err error) {
 }
 
 func parsePageQuery(r *http.Request) (int, string, error) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		// Query() silently drops malformed escapes, which would turn a
+		// corrupt cursor into a first-page response. Reject it explicitly.
+		return 0, "", social.ErrInvalidCursor
+	}
 	limit := social.DefaultPageSize
-	if raw := r.URL.Query().Get("limit"); raw != "" {
+	if raw := values.Get("limit"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 1 || parsed > social.MaxPageSize {
 			return 0, "", social.ErrInvalidLimit
 		}
 		limit = parsed
 	}
-	return limit, r.URL.Query().Get("cursor"), nil
+	return limit, values.Get("cursor"), nil
 }
 
 func (s *server) me(w http.ResponseWriter, r *http.Request) {
