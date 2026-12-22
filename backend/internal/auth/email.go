@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	netmail "net/mail"
 	"net/smtp"
 	"time"
 )
@@ -62,7 +63,7 @@ func (m Mailer) send(email, token, subject, screen, lifetime string) error {
 			return err
 		}
 	}
-	if err = c.Mail(m.From); err != nil {
+	if err = c.Mail(envelopeSender(m.From)); err != nil {
 		return err
 	}
 	if err = c.Rcpt(email); err != nil {
@@ -76,6 +77,13 @@ func (m Mailer) send(email, token, subject, screen, lifetime string) error {
 		return err
 	}
 	return w.Close()
+}
+
+func envelopeSender(from string) string {
+	if address, err := netmail.ParseAddress(from); err == nil {
+		return address.Address
+	}
+	return from
 }
 
 func (m Mailer) sendResend(to, subject, text string) error {

@@ -43,7 +43,12 @@ type apiError struct {
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	s := &server{logger: logger, trustProxy: os.Getenv("TRUST_PROXY") == "1"}
-	s.mailer = auth.Mailer{APIKey: os.Getenv("RESEND_API_KEY"), From: os.Getenv("RESEND_FROM"), Host: os.Getenv("SMTP_HOST"), Port: os.Getenv("SMTP_PORT"), Username: os.Getenv("SMTP_USERNAME"), Password: os.Getenv("SMTP_PASSWORD")}
+	resendKey := os.Getenv("RESEND_API_KEY")
+	from := os.Getenv("RESEND_FROM")
+	if resendKey == "" {
+		from = os.Getenv("SMTP_FROM")
+	}
+	s.mailer = auth.Mailer{APIKey: resendKey, From: from, Host: os.Getenv("SMTP_HOST"), Port: os.Getenv("SMTP_PORT"), Username: os.Getenv("SMTP_USERNAME"), Password: os.Getenv("SMTP_PASSWORD")}
 	if os.Getenv("DATABASE_URL") != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		pool, err := db.Open(ctx)
