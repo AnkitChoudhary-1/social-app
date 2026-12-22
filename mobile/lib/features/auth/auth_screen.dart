@@ -38,7 +38,9 @@ class _AuthScreenState extends State<AuthScreen> {
       api = widget.api ??
           AuthApi(
               baseUri: Uri.parse(const String.fromEnvironment('API_BASE_URL',
-                  defaultValue: kDebugMode ? 'http://127.0.0.1:8080' : '')));
+                  defaultValue: kDebugMode
+                      ? 'http://127.0.0.1:8080'
+                      : 'https://social-app-api.go.altare.global')));
     } on ArgumentError {
       configured = false;
       return;
