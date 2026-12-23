@@ -7,10 +7,12 @@ import 'package:http/testing.dart';
 import 'package:social_app/core/auth_api.dart';
 import 'package:social_app/core/session_store.dart';
 import 'package:social_app/core/social_api.dart';
+import 'package:social_app/features/social/chat_screen.dart';
 import 'package:social_app/features/social/comments_screen.dart';
 import 'package:social_app/features/social/create_post_screen.dart';
 import 'package:social_app/features/social/discover_screen.dart';
 import 'package:social_app/features/social/feed_screen.dart';
+import 'package:social_app/features/social/messages_screen.dart';
 import 'package:social_app/features/social/notifications_screen.dart';
 import 'package:social_app/features/social/people_screen.dart';
 import 'package:social_app/features/social/post_detail_screen.dart';
@@ -1000,5 +1002,660 @@ void main() {
     await t.pumpAndSettle();
     expect(paths, contains('/v1/explore'));
     expect(find.textContaining('hello world'), findsOneWidget);
+  });
+
+  test('messaging endpoints are authenticated, paginated, and validate input',
+      () async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    final calls = <http.Request>[];
+    Map<String, dynamic> conversation() => {
+          'id': 'c1',
+          'user': {
+            'user_id': 'bob',
+            'username': 'bob_1',
+            'display_name': 'Bob',
+            'avatar_url': '',
+          },
+          'last_message': {
+            'id': 'm1',
+            'body': 'hello',
+            'sender_id': 'bob',
+            'is_mine': false,
+            'read': false,
+            'created_at': '2026-12-22T10:00:00Z',
+          },
+          'unread_count': 2,
+          'created_at': '2026-12-22T09:00:00Z',
+          'updated_at': '2026-12-22T10:00:00Z',
+        };
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        calls.add(r);
+        final path = r.url.path;
+        if (path == '/v1/conversations' && r.method == 'GET') {
+          return http.Response(
+              jsonEncode({
+                'conversations': [conversation()],
+                if (r.url.queryParameters['cursor'] == null)
+                  'next_cursor': 'next',
+              }),
+              200);
+        }
+        if (path == '/v1/conversations/unread-count') {
+          return http.Response('{"count":3}', 200);
+        }
+        if (path == '/v1/conversations' && r.method == 'POST') {
+          final body = jsonDecode(r.body) as Map<String, dynamic>;
+          if (body['username'] == 'me') {
+            return http.Response('{"error":"cannot_message_self"}', 400);
+          }
+          return http.Response(jsonEncode(conversation()), 200);
+        }
+        if (path == '/v1/conversations/c1' && r.method == 'GET') {
+          return http.Response(jsonEncode(conversation()), 200);
+        }
+        if (path == '/v1/conversations/c1/messages' && r.method == 'GET') {
+          final cursor = r.url.queryParameters['cursor'];
+          return http.Response(
+              jsonEncode({
+                'messages': [
+                  {
+                    'id': 'm2',
+                    'conversation_id': 'c1',
+                    'sender_id': 'me',
+                    'body': 'my reply',
+                    'read': true,
+                    'is_mine': true,
+                    'created_at': '2026-12-22T10:01:00Z',
+                  },
+                  {
+                    'id': 'm1',
+                    'conversation_id': 'c1',
+                    'sender_id': 'bob',
+                    'body': 'hello',
+                    'read': cursor != null,
+                    'is_mine': false,
+                    'created_at': '2026-12-22T10:00:00Z',
+                  },
+                ],
+                if (cursor == null) 'next_cursor': 'older',
+              }),
+              200);
+        }
+        if (path == '/v1/conversations/c1/messages' && r.method == 'POST') {
+          final body = jsonDecode(r.body) as Map<String, dynamic>;
+          if (body['body'] == 'bad') {
+            return http.Response('{"error":"invalid_message"}', 400);
+          }
+          return http.Response(
+              jsonEncode({
+                'id': 'm3',
+                'conversation_id': 'c1',
+                'sender_id': 'me',
+                'body': body['body'],
+                'read': false,
+                'is_mine': true,
+                'created_at': '2026-12-22T10:02:00Z',
+              }),
+              201);
+        }
+        if (path == '/v1/conversations/c1/read' && r.method == 'POST') {
+          return http.Response('', 204);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+
+    final first = await api.conversations();
+    final item = first.conversations.single;
+    expect(item.peerUsername, 'bob_1');
+    expect(item.peerDisplayName, 'Bob');
+    expect(item.lastMessage!.body, 'hello');
+    expect(item.lastMessage!.isMine, isFalse);
+    expect(item.unreadCount, 2);
+    expect(first.nextCursor, 'next');
+
+    final second = await api.conversations(cursor: 'next');
+    expect(calls.last.url.queryParameters['cursor'], 'next');
+    expect(second.nextCursor, isNull);
+    expect(await api.unreadMessages(), 3);
+
+    final created = await api.createConversation(' bob_1 ');
+    expect(created.id, 'c1');
+    final createCall = calls.lastWhere(
+        (r) => r.method == 'POST' && r.url.path == '/v1/conversations');
+    expect(jsonDecode(createCall.body), {'username': 'bob_1'});
+
+    final fetched = await api.conversation('c1');
+    expect(fetched.id, 'c1');
+    final page = await api.messages('c1');
+    expect(page.messages.first.body, 'my reply');
+    expect(page.messages.first.isMine, isTrue);
+    expect(page.messages.first.read, isTrue);
+    expect(page.messages.last.body, 'hello');
+    expect(page.nextCursor, 'older');
+
+    final older = await api.messages('c1', cursor: 'older');
+    expect(calls.last.url.queryParameters['cursor'], 'older');
+    expect(older.messages.last.read, isTrue);
+    expect(older.nextCursor, isNull);
+
+    final sent = await api.sendMessage('c1', 'see you');
+    expect(sent.body, 'see you');
+    expect(sent.isMine, isTrue);
+    final sendCall = calls.lastWhere((r) =>
+        r.method == 'POST' && r.url.path == '/v1/conversations/c1/messages');
+    expect(jsonDecode(sendCall.body), {'body': 'see you'});
+
+    await api.markConversationRead('c1');
+    expect(calls.last.method, 'POST');
+    expect(calls.last.url.path, '/v1/conversations/c1/read');
+    expect(
+        calls.every((r) => r.headers['Authorization'] == 'Bearer a'), isTrue);
+
+    await expectLater(
+      api.createConversation('me'),
+      throwsA(isA<SocialException>().having(
+          (e) => e.message, 'message', 'You cannot message yourself.')),
+    );
+    await expectLater(
+      api.sendMessage('c1', 'bad'),
+      throwsA(isA<SocialException>().having(
+          (e) => e.message, 'message', 'Message must be 1–2,000 characters.')),
+    );
+  });
+
+  testWidgets('messages inbox opens a chat, paginates, marks read and sends',
+      (t) async {
+    t.view.physicalSize = const Size(400, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    final calls = <http.Request>[];
+    var unread = 1;
+    var readCalls = 0;
+    final messages = <Map<String, dynamic>>[
+      {
+        'id': 'm1',
+        'conversation_id': 'c1',
+        'sender_id': 'bob',
+        'body': 'older hello',
+        'read': true,
+        'is_mine': false,
+        'created_at': '2026-12-22T09:00:00Z',
+      },
+      {
+        'id': 'm2',
+        'conversation_id': 'c1',
+        'sender_id': 'me',
+        'body': 'hi bob',
+        'read': true,
+        'is_mine': true,
+        'created_at': '2026-12-22T09:01:00Z',
+      },
+      {
+        'id': 'm3',
+        'conversation_id': 'c1',
+        'sender_id': 'bob',
+        'body': 'hey there',
+        'read': false,
+        'is_mine': false,
+        'created_at': '2026-12-22T09:02:00Z',
+      },
+    ];
+    Map<String, dynamic> conversation() {
+      final last = messages.last;
+      return {
+        'id': 'c1',
+        'user': {
+          'user_id': 'bob',
+          'username': 'bob_1',
+          'display_name': 'Bob',
+          'avatar_url': '',
+        },
+        'last_message': {
+          'id': last['id'],
+          'body': last['body'],
+          'sender_id': last['sender_id'],
+          'is_mine': last['is_mine'],
+          'read': last['read'],
+          'created_at': last['created_at'],
+        },
+        'unread_count': unread,
+        'created_at': '2026-12-22T09:00:00Z',
+        'updated_at': last['created_at'],
+      };
+    }
+
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        calls.add(r);
+        final path = r.url.path;
+        if (path == '/v1/conversations' && r.method == 'GET') {
+          return http.Response(
+              jsonEncode({
+                'conversations': [conversation()],
+              }),
+              200);
+        }
+        if (path == '/v1/conversations/c1' && r.method == 'GET') {
+          return http.Response(jsonEncode(conversation()), 200);
+        }
+        if (path == '/v1/conversations/c1/messages' && r.method == 'GET') {
+          final cursor = r.url.queryParameters['cursor'];
+          if (cursor == 'older') {
+            return http.Response(
+                jsonEncode({
+                  'messages': [messages.first],
+                }),
+                200);
+          }
+          return http.Response(
+              jsonEncode({
+                'messages': messages.reversed.take(2).toList(),
+                if (messages.length > 2) 'next_cursor': 'older',
+              }),
+              200);
+        }
+        if (path == '/v1/conversations/c1/messages' && r.method == 'POST') {
+          final body = jsonDecode(r.body) as Map<String, dynamic>;
+          final created = {
+            'id': 'm4',
+            'conversation_id': 'c1',
+            'sender_id': 'me',
+            'body': body['body'],
+            'read': false,
+            'is_mine': true,
+            'created_at': '2026-12-22T09:03:00Z',
+          };
+          messages.add(created);
+          return http.Response(jsonEncode(created), 201);
+        }
+        if (path == '/v1/conversations/c1/read' && r.method == 'POST') {
+          unread = 0;
+          readCalls++;
+          for (final message in messages) {
+            if (message['is_mine'] == false) message['read'] = true;
+          }
+          return http.Response('', 204);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+
+    await t.pumpWidget(CupertinoApp(
+      home: MessagesScreen(api: api, onSessionExpired: () {}),
+    ));
+    await t.pumpAndSettle();
+    expect(find.text('Bob'), findsOneWidget);
+    expect(find.text('hey there'), findsOneWidget);
+    expect(
+        find.byKey(const ValueKey('conversation-unread-c1')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('conversation-unread-c1')),
+        matching: find.text('1'),
+      ),
+      findsOneWidget,
+    );
+
+    await t.tap(find.byKey(const ValueKey('conversation-c1')));
+    await t.pumpAndSettle();
+    expect(find.byType(ChatScreen), findsOneWidget);
+    expect(find.text('hey there'), findsOneWidget);
+    expect(find.text('hi bob'), findsOneWidget);
+    expect(find.text('older hello'), findsNothing);
+    expect(readCalls, 1);
+    expect(
+      calls.any((r) =>
+          r.method == 'POST' &&
+          r.url.path == '/v1/conversations/c1/read' &&
+          r.headers['Authorization'] == 'Bearer a'),
+      isTrue,
+    );
+
+    await t.tap(find.byKey(const ValueKey('load-earlier-messages')));
+    await t.pumpAndSettle();
+    expect(find.text('older hello'), findsOneWidget);
+    expect(find.byKey(const ValueKey('load-earlier-messages')), findsNothing);
+
+    await t.enterText(find.byKey(const ValueKey('message-input')), 'see you');
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('send-message')));
+    await t.pumpAndSettle();
+    expect(find.text('see you'), findsOneWidget);
+    expect(find.text('Sent'), findsOneWidget);
+    final sendCall = calls.lastWhere((r) =>
+        r.method == 'POST' && r.url.path == '/v1/conversations/c1/messages');
+    expect(jsonDecode(sendCall.body), {'body': 'see you'});
+
+    Navigator.of(t.element(find.byType(ChatScreen))).pop();
+    await t.pumpAndSettle();
+    expect(find.byType(MessagesScreen), findsOneWidget);
+    expect(find.text('You: see you'), findsOneWidget);
+    expect(find.byKey(const ValueKey('conversation-unread-c1')), findsNothing);
+    expect(
+        calls.every((r) => r.headers['Authorization'] == 'Bearer a'), isTrue);
+    await t.pumpWidget(const CupertinoApp(home: SizedBox()));
+  });
+
+  testWidgets('inbox starts a new conversation by username', (t) async {
+    t.view.physicalSize = const Size(400, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    final calls = <http.Request>[];
+    final conversation = {
+      'id': 'c9',
+      'user': {
+        'user_id': 'bob',
+        'username': 'bob_1',
+        'display_name': 'Bob',
+        'avatar_url': '',
+      },
+      'unread_count': 0,
+      'created_at': '2026-12-22T11:00:00Z',
+      'updated_at': '2026-12-22T11:00:00Z',
+    };
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        calls.add(r);
+        final path = r.url.path;
+        if (path == '/v1/conversations' && r.method == 'GET') {
+          return http.Response('{"conversations":[]}', 200);
+        }
+        if (path == '/v1/conversations' && r.method == 'POST') {
+          return http.Response(jsonEncode(conversation), 200);
+        }
+        if (path == '/v1/conversations/c9' && r.method == 'GET') {
+          return http.Response(jsonEncode(conversation), 200);
+        }
+        if (path == '/v1/conversations/c9/messages' && r.method == 'GET') {
+          return http.Response('{"messages":[]}', 200);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+
+    await t.pumpWidget(CupertinoApp(
+      home: MessagesScreen(api: api, onSessionExpired: () {}),
+    ));
+    await t.pumpAndSettle();
+    expect(find.text('No messages yet'), findsOneWidget);
+
+    await t.tap(find.byKey(const ValueKey('new-message')));
+    await t.pumpAndSettle();
+    await t.enterText(
+        find.byKey(const ValueKey('new-message-username')), '@bob_1');
+    await t.pump();
+    await t.tap(find.text('Chat'));
+    await t.pumpAndSettle();
+    expect(find.byType(ChatScreen), findsOneWidget);
+    expect(find.text('Bob'), findsWidgets);
+    expect(find.text('Say hello to @bob_1.'), findsOneWidget);
+    final createCall = calls.lastWhere(
+        (r) => r.method == 'POST' && r.url.path == '/v1/conversations');
+    expect(jsonDecode(createCall.body), {'username': 'bob_1'});
+    expect(createCall.headers['Authorization'], 'Bearer a');
+    await t.pumpWidget(const CupertinoApp(home: SizedBox()));
+  });
+
+  testWidgets('feed messages button shows unread count and opens inbox',
+      (t) async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        if (r.url.path == '/v1/feed') {
+          return http.Response('{"posts":[]}', 200);
+        }
+        if (r.url.path == '/v1/conversations/unread-count') {
+          return http.Response('{"count":2}', 200);
+        }
+        if (r.url.path == '/v1/conversations') {
+          return http.Response(
+              jsonEncode({
+                'conversations': [
+                  {
+                    'id': 'c1',
+                    'user': {
+                      'user_id': 'bob',
+                      'username': 'bob_1',
+                      'display_name': 'Bob',
+                      'avatar_url': '',
+                    },
+                    'last_message': {
+                      'id': 'm1',
+                      'body': 'hey there',
+                      'sender_id': 'bob',
+                      'is_mine': false,
+                      'read': false,
+                      'created_at': '2026-12-22T09:02:00Z',
+                    },
+                    'unread_count': 2,
+                    'created_at': '2026-12-22T09:00:00Z',
+                    'updated_at': '2026-12-22T09:02:00Z',
+                  }
+                ],
+              }),
+              200);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+
+    await t.pumpWidget(CupertinoApp(
+      home: FeedScreen(api: api, onSessionExpired: () {}),
+    ));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('messages-badge')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('messages-badge')),
+        matching: find.text('2'),
+      ),
+      findsOneWidget,
+    );
+
+    await t.tap(find.byKey(const ValueKey('open-messages')));
+    await t.pumpAndSettle();
+    expect(find.byType(MessagesScreen), findsOneWidget);
+    expect(find.text('Messages'), findsOneWidget);
+    expect(find.text('Bob'), findsOneWidget);
+  });
+
+  testWidgets('profile message button starts a conversation', (t) async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    final calls = <http.Request>[];
+    final conversation = {
+      'id': 'c2',
+      'user': {
+        'user_id': 'alice',
+        'username': 'alice_1',
+        'display_name': 'Alice',
+        'avatar_url': '',
+      },
+      'unread_count': 0,
+      'created_at': '2026-12-22T11:00:00Z',
+      'updated_at': '2026-12-22T11:00:00Z',
+    };
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        calls.add(r);
+        final path = r.url.path;
+        if (path == '/v1/profiles/alice_1' && r.method == 'GET') {
+          return http.Response(
+              jsonEncode({
+                'user_id': 'alice',
+                'username': 'alice_1',
+                'display_name': 'Alice',
+                'bio': '',
+                'follower_count': 0,
+                'following_count': 0,
+                'post_count': 0,
+                'is_following': false,
+                'is_me': false,
+                'is_private': false,
+                'can_view_content': true,
+              }),
+              200);
+        }
+        if (path == '/v1/profiles/alice_1/posts') {
+          return http.Response('{"posts":[]}', 200);
+        }
+        if (path == '/v1/conversations' && r.method == 'POST') {
+          return http.Response(jsonEncode(conversation), 200);
+        }
+        if (path == '/v1/conversations/c2' && r.method == 'GET') {
+          return http.Response(jsonEncode(conversation), 200);
+        }
+        if (path == '/v1/conversations/c2/messages' && r.method == 'GET') {
+          return http.Response('{"messages":[]}', 200);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+
+    await t.pumpWidget(CupertinoApp(
+      home: ProfileScreen(
+        api: api,
+        username: 'alice_1',
+        onSessionExpired: () {},
+      ),
+    ));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('message-profile')), findsOneWidget);
+
+    await t.tap(find.byKey(const ValueKey('message-profile')));
+    await t.pumpAndSettle();
+    expect(find.byType(ChatScreen), findsOneWidget);
+    expect(find.text('Say hello to @alice_1.'), findsOneWidget);
+    final createCall = calls.lastWhere(
+        (r) => r.method == 'POST' && r.url.path == '/v1/conversations');
+    expect(jsonDecode(createCall.body), {'username': 'alice_1'});
+    expect(createCall.headers['Authorization'], 'Bearer a');
+    await t.pumpWidget(const CupertinoApp(home: SizedBox()));
+  });
+
+  testWidgets('open chat polls for new messages and peer read receipts',
+      (t) async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    var readCalls = 0;
+    final messages = <Map<String, dynamic>>[
+      {
+        'id': 'm1',
+        'conversation_id': 'c1',
+        'sender_id': 'me',
+        'body': 'hello',
+        'read': false,
+        'is_mine': true,
+        'created_at': '2026-12-22T09:00:00Z',
+      },
+    ];
+    Map<String, dynamic> conversation() {
+      final last = messages.last;
+      return {
+        'id': 'c1',
+        'user': {
+          'user_id': 'bob',
+          'username': 'bob_1',
+          'display_name': 'Bob',
+          'avatar_url': '',
+        },
+        'last_message': {
+          'id': last['id'],
+          'body': last['body'],
+          'sender_id': last['sender_id'],
+          'is_mine': last['is_mine'],
+          'read': last['read'],
+          'created_at': last['created_at'],
+        },
+        'unread_count': 0,
+        'created_at': '2026-12-22T09:00:00Z',
+        'updated_at': last['created_at'],
+      };
+    }
+
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        final path = r.url.path;
+        if (path == '/v1/conversations/c1' && r.method == 'GET') {
+          return http.Response(jsonEncode(conversation()), 200);
+        }
+        if (path == '/v1/conversations/c1/messages' && r.method == 'GET') {
+          return http.Response(
+              jsonEncode({'messages': messages.reversed.toList()}), 200);
+        }
+        if (path == '/v1/conversations/c1/read' && r.method == 'POST') {
+          readCalls++;
+          for (final message in messages) {
+            if (message['is_mine'] == false) message['read'] = true;
+          }
+          return http.Response('', 204);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+
+    await t.pumpWidget(CupertinoApp(
+      home: ChatScreen(
+        api: api,
+        conversationId: 'c1',
+        onSessionExpired: () {},
+        pollInterval: const Duration(seconds: 1),
+      ),
+    ));
+    await t.pumpAndSettle();
+    expect(find.text('hello'), findsOneWidget);
+    expect(find.text('Sent'), findsOneWidget);
+    expect(readCalls, 0);
+
+    messages[0]['read'] = true;
+    messages.add({
+      'id': 'm2',
+      'conversation_id': 'c1',
+      'sender_id': 'bob',
+      'body': 'reply!',
+      'read': false,
+      'is_mine': false,
+      'created_at': '2026-12-22T09:01:00Z',
+    });
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    expect(find.text('reply!'), findsOneWidget);
+    expect(find.text('Read'), findsOneWidget);
+    expect(readCalls, 1);
+
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    expect(find.text('hello'), findsOneWidget);
+    expect(find.text('reply!'), findsOneWidget);
+    expect(readCalls, 1);
+    await t.pumpWidget(const CupertinoApp(home: SizedBox()));
   });
 }

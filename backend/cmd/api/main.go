@@ -137,6 +137,13 @@ func main() {
 	mux.HandleFunc("GET /v1/notifications", s.notifications)
 	mux.HandleFunc("GET /v1/notifications/unread-count", s.unreadNotificationCount)
 	mux.HandleFunc("POST /v1/notifications/read", s.markNotificationsRead)
+	mux.HandleFunc("GET /v1/conversations", s.conversations)
+	mux.HandleFunc("GET /v1/conversations/unread-count", s.unreadMessages)
+	mux.HandleFunc("POST /v1/conversations", s.createConversation)
+	mux.HandleFunc("GET /v1/conversations/{id}", s.conversation)
+	mux.HandleFunc("GET /v1/conversations/{id}/messages", s.messages)
+	mux.HandleFunc("POST /v1/conversations/{id}/messages", s.sendMessage)
+	mux.HandleFunc("POST /v1/conversations/{id}/read", s.markConversationRead)
 	addr := os.Getenv("LISTEN_ADDR")
 	if addr == "" {
 		addr = ":8080"
@@ -409,7 +416,7 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, target any) bool {
 		writeError(w, http.StatusUnsupportedMediaType, "json_required")
 		return false
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(target); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(target); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request")
 		return false
 	}

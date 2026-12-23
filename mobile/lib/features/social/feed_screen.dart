@@ -2,6 +2,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import 'comments_screen.dart';
+import 'messages_screen.dart';
 import 'profile_screen.dart';
 import 'time_format.dart';
 import 'user_avatar.dart';
@@ -13,10 +14,12 @@ class FeedScreen extends StatefulWidget {
       {super.key,
       required this.api,
       required this.onSessionExpired,
-      this.refreshSignal});
+      this.refreshSignal,
+      this.messagesRefreshSignal});
   final SocialApi api;
   final VoidCallback onSessionExpired;
   final Listenable? refreshSignal;
+  final Listenable? messagesRefreshSignal;
 
   @override
   State<FeedScreen> createState() => _FeedScreenState();
@@ -32,19 +35,23 @@ class _FeedScreenState extends State<FeedScreen> {
   List<PostItem> posts = [];
   String? nextCursor;
   bool loading = true, loadingMore = false;
+  int unreadMessages = 0;
   String notice = '';
 
   @override
   void initState() {
     super.initState();
     widget.refreshSignal?.addListener(_onRefreshSignal);
+    widget.messagesRefreshSignal?.addListener(_onMessagesRefreshSignal);
     scroll.addListener(_onScroll);
     _load(clear: true);
+    _refreshMessageBadge();
   }
 
   @override
   void dispose() {
     widget.refreshSignal?.removeListener(_onRefreshSignal);
+    widget.messagesRefreshSignal?.removeListener(_onMessagesRefreshSignal);
     scroll.removeListener(_onScroll);
     scroll.dispose();
     search.dispose();
@@ -53,6 +60,32 @@ class _FeedScreenState extends State<FeedScreen> {
 
   void _onRefreshSignal() {
     if (mounted) _load(clear: true);
+  }
+
+  void _onMessagesRefreshSignal() {
+    if (mounted) _refreshMessageBadge();
+  }
+
+  Future<void> _refreshMessageBadge() async {
+    try {
+      final count = await widget.api.unreadMessages();
+      if (mounted) setState(() => unreadMessages = count);
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } catch (_) {
+      // The badge is best-effort; Messages loads its own list.
+    }
+  }
+
+  Future<void> _openMessages() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    await Navigator.of(context).push(CupertinoPageRoute(
+      builder: (_) => MessagesScreen(
+        api: widget.api,
+        onSessionExpired: widget.onSessionExpired,
+      ),
+    ));
+    if (mounted) _refreshMessageBadge();
   }
 
   void _onScroll() {
@@ -237,8 +270,49 @@ class _FeedScreenState extends State<FeedScreen> {
   Widget build(BuildContext context) {
     final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
     return CupertinoPageScaffold(
-      navigationBar: const CupertinoNavigationBar(
-        middle: Text('Feed'),
+      navigationBar: CupertinoNavigationBar(
+        middle: const Text('Feed'),
+        trailing: Semantics(
+          button: true,
+          label: unreadMessages > 0
+              ? 'Messages, $unreadMessages unread'
+              : 'Messages',
+          child: CupertinoButton(
+            key: const ValueKey('open-messages'),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            onPressed: _openMessages,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                const Icon(CupertinoIcons.chat_bubble),
+                if (unreadMessages > 0)
+                  Positioned(
+                    right: -6,
+                    top: -4,
+                    child: Container(
+                      key: const ValueKey('messages-badge'),
+                      constraints:
+                          const BoxConstraints(minWidth: 14, minHeight: 14),
+                      padding: const EdgeInsets.symmetric(horizontal: 3),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: CupertinoColors.systemRed.resolveFrom(context),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        unreadMessages > 99 ? '99+' : '$unreadMessages',
+                        style: const TextStyle(
+                          color: CupertinoColors.white,
+                          fontSize: 9,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
       ),
       child: SafeArea(
         child: CustomScrollView(

@@ -283,6 +283,135 @@ class SocialNotification {
       );
 }
 
+class MessagePreview {
+  final String id, body, senderId;
+  final bool isMine, read;
+  final DateTime? createdAt;
+
+  const MessagePreview({
+    required this.id,
+    required this.body,
+    required this.senderId,
+    required this.isMine,
+    required this.read,
+    this.createdAt,
+  });
+
+  factory MessagePreview.fromJson(Map<String, dynamic> json) => MessagePreview(
+        id: json['id'] as String? ?? '',
+        body: json['body'] as String? ?? '',
+        senderId: json['sender_id'] as String? ?? '',
+        isMine: json['is_mine'] == true,
+        read: json['read'] == true,
+        createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
+      );
+}
+
+class ConversationItem {
+  final String id;
+  final String peerUserId, peerUsername, peerDisplayName, peerAvatarUrl;
+  final MessagePreview? lastMessage;
+  final int unreadCount;
+  final DateTime? createdAt, updatedAt;
+
+  const ConversationItem({
+    required this.id,
+    required this.peerUserId,
+    required this.peerUsername,
+    required this.peerDisplayName,
+    this.peerAvatarUrl = '',
+    this.lastMessage,
+    this.unreadCount = 0,
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  factory ConversationItem.fromJson(Map<String, dynamic> json) {
+    final user = (json['user'] as Map<String, dynamic>?) ?? const {};
+    final last = json['last_message'];
+    return ConversationItem(
+      id: json['id'] as String? ?? '',
+      peerUserId: user['user_id'] as String? ?? '',
+      peerUsername: user['username'] as String? ?? '',
+      peerDisplayName: user['display_name'] as String? ?? '',
+      peerAvatarUrl: user['avatar_url'] as String? ?? '',
+      lastMessage: last is Map<String, dynamic>
+          ? MessagePreview.fromJson(last)
+          : null,
+      unreadCount: (json['unread_count'] as num?)?.toInt() ?? 0,
+      createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
+      updatedAt: DateTime.tryParse(json['updated_at'] as String? ?? ''),
+    );
+  }
+}
+
+class ConversationPage {
+  final List<ConversationItem> conversations;
+  final String? nextCursor;
+
+  const ConversationPage({required this.conversations, this.nextCursor});
+
+  factory ConversationPage.fromJson(Map<String, dynamic> json) =>
+      ConversationPage(
+        conversations: ((json['conversations'] as List?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(ConversationItem.fromJson)
+            .toList(),
+        nextCursor: json['next_cursor'] as String?,
+      );
+}
+
+class MessageItem {
+  final String id, conversationId, senderId, body;
+  final bool read, isMine;
+  final DateTime? createdAt;
+
+  const MessageItem({
+    required this.id,
+    required this.conversationId,
+    required this.senderId,
+    required this.body,
+    this.read = false,
+    this.isMine = false,
+    this.createdAt,
+  });
+
+  factory MessageItem.fromJson(Map<String, dynamic> json) => MessageItem(
+        id: json['id'] as String? ?? '',
+        conversationId: json['conversation_id'] as String? ?? '',
+        senderId: json['sender_id'] as String? ?? '',
+        body: json['body'] as String? ?? '',
+        read: json['read'] == true,
+        isMine: json['is_mine'] == true,
+        createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
+      );
+
+  MessageItem copyWith({bool? read}) => MessageItem(
+        id: id,
+        conversationId: conversationId,
+        senderId: senderId,
+        body: body,
+        read: read ?? this.read,
+        isMine: isMine,
+        createdAt: createdAt,
+      );
+}
+
+class MessagePage {
+  final List<MessageItem> messages;
+  final String? nextCursor;
+
+  const MessagePage({required this.messages, this.nextCursor});
+
+  factory MessagePage.fromJson(Map<String, dynamic> json) => MessagePage(
+        messages: ((json['messages'] as List?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(MessageItem.fromJson)
+            .toList(),
+        nextCursor: json['next_cursor'] as String?,
+      );
+}
+
 class SocialApi {
   final AuthApi auth;
   SocialApi(this.auth);
@@ -439,6 +568,56 @@ class SocialApi {
     _expect(response, 204);
   }
 
+  Future<ConversationPage> conversations({String? cursor}) async {
+    final uri = Uri(
+        path: '/v1/conversations',
+        queryParameters: cursor == null ? null : {'cursor': cursor});
+    final response = await auth.authorizedRequest('GET', uri.toString());
+    return ConversationPage.fromJson(_expect(response, 200));
+  }
+
+  Future<int> unreadMessages() async {
+    final response = await auth.authorizedRequest(
+        'GET', '/v1/conversations/unread-count');
+    final data = _expect(response, 200);
+    return (data['count'] as num?)?.toInt() ?? 0;
+  }
+
+  Future<ConversationItem> conversation(String id) async {
+    final response = await auth.authorizedRequest(
+        'GET', '/v1/conversations/${Uri.encodeComponent(id)}');
+    return ConversationItem.fromJson(_expect(response, 200));
+  }
+
+  Future<ConversationItem> createConversation(String username) async {
+    final response = await auth.authorizedRequest('POST', '/v1/conversations',
+        bodyBytes: utf8.encode(jsonEncode({'username': username.trim()})));
+    return ConversationItem.fromJson(_expect(response, 200));
+  }
+
+  Future<MessagePage> messages(String conversationId,
+      {String? cursor}) async {
+    final uri = Uri(
+        path: '/v1/conversations/${Uri.encodeComponent(conversationId)}/messages',
+        queryParameters: cursor == null ? null : {'cursor': cursor});
+    final response = await auth.authorizedRequest('GET', uri.toString());
+    return MessagePage.fromJson(_expect(response, 200));
+  }
+
+  Future<MessageItem> sendMessage(String conversationId, String body) async {
+    final response = await auth.authorizedRequest(
+        'POST',
+        '/v1/conversations/${Uri.encodeComponent(conversationId)}/messages',
+        bodyBytes: utf8.encode(jsonEncode({'body': body})));
+    return MessageItem.fromJson(_expect(response, 201));
+  }
+
+  Future<void> markConversationRead(String conversationId) async {
+    final response = await auth.authorizedRequest(
+        'POST', '/v1/conversations/${Uri.encodeComponent(conversationId)}/read');
+    _expect(response, 204);
+  }
+
   Future<CommentItem> addComment(String postId, String body) async {
     final response = await auth.authorizedRequest(
         'POST', '/v1/posts/${Uri.encodeComponent(postId)}/comments',
@@ -558,6 +737,8 @@ class SocialApi {
         return 'Caption must be 2,200 characters or fewer.';
       case 'invalid_comment':
         return 'Comment must be 1–1,000 characters.';
+      case 'invalid_message':
+        return 'Message must be 1–2,000 characters.';
       case 'invalid_query':
         return 'Search for 1–50 characters.';
       case 'image_too_large':
@@ -572,10 +753,12 @@ class SocialApi {
         return 'You cannot follow yourself.';
       case 'cannot_block_self':
         return 'You cannot block yourself.';
+      case 'cannot_message_self':
+        return 'You cannot message yourself.';
       case 'invalid_report':
         return 'Enter a reason between 1 and 500 characters.';
       case 'not_found':
-        return 'That profile or post was not found.';
+        return 'That profile, post, or conversation was not found.';
       default:
         return 'Could not complete the request. Please try again.';
     }

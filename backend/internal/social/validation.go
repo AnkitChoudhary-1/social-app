@@ -18,6 +18,7 @@ const (
 	maxImagePixels  = 50_000_000
 	MaxCaptionRunes = 2200
 	MaxCommentRunes = 1000
+	MaxMessageRunes = 2000
 	MaxDisplayRunes = 60
 	MaxBioRunes     = 300
 	MaxQueryRunes   = 50
@@ -37,6 +38,8 @@ var (
 	ErrInvalidBio         = errors.New("invalid bio")
 	ErrInvalidCaption     = errors.New("invalid caption")
 	ErrInvalidComment     = errors.New("invalid comment")
+	ErrInvalidMessage     = errors.New("invalid message")
+	ErrCannotMessageSelf  = errors.New("cannot message self")
 	ErrInvalidQuery       = errors.New("invalid query")
 	ErrInvalidReport      = errors.New("invalid report")
 	ErrInvalidImage       = errors.New("invalid image")
@@ -82,6 +85,20 @@ func ValidateComment(raw string) (string, error) {
 	count := utf8.RuneCountInString(value)
 	if count < 1 || count > MaxCommentRunes {
 		return "", ErrInvalidComment
+	}
+	return value, nil
+}
+
+func ValidateMessage(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	count := utf8.RuneCountInString(value)
+	if count < 1 || count > MaxMessageRunes {
+		return "", ErrInvalidMessage
+	}
+	for _, r := range value {
+		if r == 0 || (r < 0x20 && r != '\n' && r != '\r' && r != '\t') || r == 0x7f {
+			return "", ErrInvalidMessage
+		}
 	}
 	return value, nil
 }

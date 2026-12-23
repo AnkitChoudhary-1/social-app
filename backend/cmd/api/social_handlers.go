@@ -52,6 +52,8 @@ func (s *server) writeSocialError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "cannot_follow_self")
 	case errors.Is(err, social.ErrCannotBlockSelf):
 		writeError(w, http.StatusBadRequest, "cannot_block_self")
+	case errors.Is(err, social.ErrCannotMessageSelf):
+		writeError(w, http.StatusBadRequest, "cannot_message_self")
 	case errors.Is(err, social.ErrInvalidReport):
 		writeError(w, http.StatusBadRequest, "invalid_report")
 	case errors.Is(err, social.ErrMediaNotConfigured):
@@ -70,6 +72,8 @@ func (s *server) writeSocialError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "invalid_caption")
 	case errors.Is(err, social.ErrInvalidComment):
 		writeError(w, http.StatusBadRequest, "invalid_comment")
+	case errors.Is(err, social.ErrInvalidMessage):
+		writeError(w, http.StatusBadRequest, "invalid_message")
 	case errors.Is(err, social.ErrInvalidQuery):
 		writeError(w, http.StatusBadRequest, "invalid_query")
 	case errors.Is(err, social.ErrInvalidImage):
@@ -418,7 +422,7 @@ func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, target any) 
 	if r.Body == nil {
 		return true
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<10))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {

@@ -3,6 +3,7 @@ import 'package:image_picker/image_picker.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import 'bookmarks_screen.dart';
+import 'chat_screen.dart';
 import 'post_detail_screen.dart';
 import 'post_image.dart';
 import 'people_screen.dart';
@@ -30,7 +31,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   UserProfile? profile;
   List<PostItem> posts = [];
   String? nextCursor;
-  bool loading = true, loadingMore = false, busy = false;
+  bool loading = true, loadingMore = false, busy = false, messaging = false;
   String notice = '';
 
   @override
@@ -160,6 +161,37 @@ class _ProfileScreenState extends State<ProfileScreen> {
       }
     } finally {
       if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _messageUser() async {
+    final current = profile;
+    if (current == null || messaging) return;
+    setState(() {
+      messaging = true;
+      notice = '';
+    });
+    try {
+      final conversation = await widget.api.createConversation(current.username);
+      if (!mounted) return;
+      await Navigator.of(context).push(CupertinoPageRoute(
+        builder: (_) => ChatScreen(
+          api: widget.api,
+          conversationId: conversation.id,
+          initial: conversation,
+          onSessionExpired: widget.onSessionExpired,
+        ),
+      ));
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } on AuthException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } on SocialException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } catch (_) {
+      if (mounted) setState(() => notice = 'Could not start a conversation.');
+    } finally {
+      if (mounted) setState(() => messaging = false);
     }
   }
 
@@ -447,20 +479,43 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 child: const Text('Sign out'),
                               ),
                             ] else ...[
-                              SizedBox(
-                                width: double.infinity,
-                                child: CupertinoButton.filled(
-                                  onPressed: busy || current.isBlocked
-                                      ? null
-                                      : _toggleFollow,
-                                  child: busy
-                                      ? const CupertinoActivityIndicator()
-                                      : Text(current.isBlocked
-                                          ? 'Blocked'
-                                           : current.isFollowing
-                                               ? 'Following'
-                                               : current.followRequested ? 'Requested' : 'Follow'),
-                                ),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: CupertinoButton.filled(
+                                      key: const ValueKey('follow-profile'),
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8),
+                                      onPressed: busy || current.isBlocked
+                                          ? null
+                                          : _toggleFollow,
+                                      child: busy
+                                          ? const CupertinoActivityIndicator()
+                                          : Text(current.isBlocked
+                                              ? 'Blocked'
+                                              : current.isFollowing
+                                                  ? 'Following'
+                                                  : current.followRequested
+                                                      ? 'Requested'
+                                                      : 'Follow'),
+                                    ),
+                                  ),
+                                  if (!current.isBlocked) ...[
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: CupertinoButton(
+                                        key: const ValueKey('message-profile'),
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 8),
+                                        onPressed:
+                                            busy || messaging ? null : _messageUser,
+                                        child: messaging
+                                            ? const CupertinoActivityIndicator()
+                                            : const Text('Message'),
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
                               const SizedBox(height: 4),
                               Row(

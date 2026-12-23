@@ -22,8 +22,9 @@ Authentication and the social core are implemented:
 - Idempotent post likes, like/comment counts on every post, and comments (1–1,000 characters) with keyset pagination and owner-only deletion
 - Following feed (self plus followed accounts) and global Explore feed ordered newest first with keyset cursor pagination
 - In-app notifications for likes, comments, and new follows, with unread counts, mark-one/mark-all read, and cleanup when likes, follows, comments, or posts are removed
+- One-to-one private text messaging: idempotent conversation creation by username, inbox ordered by latest message with unread counts, chronological history with older-message keyset pagination, read receipts, and block-aware thread deletion
 - Private Altare U3 media bucket: post images stream through the authenticated, visibility-checked API; avatars use 24-hour presigned URLs
-- Flutter Cupertino flows for signup, verification, reset, login, Following/Explore feeds, Discover search, create post, post details/caption editing/likes/comments, Activity notifications with an unread badge, profiles/follow requests/private accounts, follow lists, profile editing with avatar, blocking/reporting, saved posts, active sessions, and secure token storage
+- Flutter Cupertino flows for signup, verification, reset, login, Following/Explore feeds, Discover search, create post, post details/caption editing/likes/comments, Activity notifications with an unread badge, profiles/follow requests/private accounts, follow lists, profile editing with avatar, blocking/reporting, saved posts, active sessions, secure token storage, and a Messages inbox/chat (with unread badge on Feed and Message buttons on profiles)
 - Automatic Flutter access-token renewal and startup session restoration
 
 Validation passes with `go test ./...`, `go vet ./...`, `flutter analyze`, and `flutter test`. PostgreSQL integration tests pass against a disposable PostgreSQL 18 instance with `TEST_DATABASE_URL` set.
@@ -51,6 +52,13 @@ All social endpoints require `Authorization: Bearer <access_token>`:
 | `GET` | `/v1/notifications?limit=&cursor=` | Activity notifications newest first with actor, visible post thumbnail, and comment preview |
 | `GET` | `/v1/notifications/unread-count` | Unread notification count (`{"count": n}`) |
 | `POST` | `/v1/notifications/read` | Mark one notification read (`{"id": "..."}`) or all read with an empty body (`204`) |
+| `GET` | `/v1/conversations?limit=&cursor=` | Inbox ordered by latest message with peer profile, last-message preview, and unread count |
+| `GET` | `/v1/conversations/unread-count` | Unread direct-message count (`{"count": n}`) |
+| `POST` | `/v1/conversations` | Get or create the direct conversation with a username (`{"username": "..."}`) |
+| `GET` | `/v1/conversations/{id}` | Conversation metadata and peer profile |
+| `GET` | `/v1/conversations/{id}/messages?limit=&cursor=` | Message history newest first with keyset pagination |
+| `POST` | `/v1/conversations/{id}/messages` | Send a message (`{"body": "..."}`, 1–2,000 characters) |
+| `POST` | `/v1/conversations/{id}/read` | Mark incoming messages in a conversation read (`204`) |
 | `GET` | `/v1/feed?limit=&cursor=` | Self + followed accounts feed |
 | `POST` | `/v1/posts` | Create a post from `multipart/form-data` with `image` and optional `caption` |
 | `GET` | `/v1/posts/{id}` | Fetch one visible post |
@@ -68,6 +76,8 @@ All social endpoints require `Authorization: Bearer <access_token>`:
 Page size defaults to 20 (maximum 50). Feed, Explore, bookmarks, profile-post, liker, follow-request, and follower-list cursors are opaque keyset tokens; post/follow lists run descending. Post responses include `like_count`, `comment_count`, `liked`, and `bookmarked`. Post profile models include `is_private`, `follow_requested`, and `can_view_content`; `is_blocked` indicates that the viewer blocked the profile. User search returns profiles ordered by rank then username; its cursor is opaque over `(rank, username)`. Search treats `%` and `_` as literal characters. Errors use `invalid_query` for an empty or overlong query and `invalid_cursor` for a malformed cursor. Notification cursors are opaque keyset tokens ordered by `(created_at, id)` descending.
 
 Private accounts keep their existing followers. Following a private account creates a pending request instead of a follow; cancelling is done by unfollowing. Declining deletes the request; accepting creates the follow and its notification. Switching a private account back to public accepts all eligible pending requests. While a post or account is outside the viewer's visibility, all content routes, likes, comments, bookmarks, follow lists, notifications, and image bytes are filtered or return `404`. Blocks also remove follows, pending requests, and notifications in both directions. Notifications are never created for self-actions; unliking, unfollowing, deleting a comment, or deleting a post removes matching notifications. Notification routes share the `notify-user` rate limit (600 requests per 15 minutes per user).
+
+Direct messages are one-to-one text conversations between active accounts. A pair shares one conversation; creating it is idempotent, and an empty conversation stays hidden from the inbox until the first message is sent. Each user can only see conversations they participate in, and messages are limited to 1–2,000 characters while inbox previews are truncated to 160 characters. Blocking either participant deletes the conversation and its messages, so unblocking starts a fresh empty thread; sends and blocks are serialized so messages cannot slip into a thread being blocked. The Flutter chat polls every 5 seconds while open and marks incoming messages read once loaded. Conversation and read routes share the `message-user` rate limit (1,200 requests per 15 minutes per user), sending uses `message-send` (300), starting conversations uses `conversation-start` (120), and marking read uses `message-read` (600).
 
 Post images are streamed by the API so access can be revoked when privacy or blocks change. The `image_url` value in post and notification payloads is the authenticated `/v1/posts/{id}/image` path, not a reusable storage URL. Because older clients fetched `image_url` directly without authentication, deploy the API update together with the updated APK; old clients will not render post images after the backend switches to authenticated streaming.
 

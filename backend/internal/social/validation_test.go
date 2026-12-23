@@ -103,6 +103,17 @@ func TestValidation(t *testing.T) {
 	if _, _, err := ValidateReport("user", "   "); err != ErrInvalidReport {
 		t.Fatalf("empty report reason error = %v", err)
 	}
+	if message, err := ValidateMessage("  hello\nworld  "); err != nil || message != "hello\nworld" {
+		t.Fatalf("message = %q, %v", message, err)
+	}
+	if _, err := ValidateMessage(strings.Repeat("😀", MaxMessageRunes)); err != nil {
+		t.Fatalf("max rune message error = %v", err)
+	}
+	for _, value := range []string{"", " \n\t ", strings.Repeat("m", MaxMessageRunes+1), "bad\x00", "bad\x07"} {
+		if _, err := ValidateMessage(value); err != ErrInvalidMessage {
+			t.Fatalf("invalid message error = %v", err)
+		}
+	}
 	if query, err := ValidateSearchQuery("  Ali  "); err != nil || query != "Ali" {
 		t.Fatalf("search query = %q, %v", query, err)
 	}

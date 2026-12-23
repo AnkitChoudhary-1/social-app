@@ -22,6 +22,7 @@ class _HomeShellState extends State<HomeShell> {
   final feedVersion = ValueNotifier<int>(0);
   final profileVersion = ValueNotifier<int>(0);
   final unreadNotifications = ValueNotifier<int>(0);
+  final messagesVersion = ValueNotifier<int>(0);
 
   @override
   void initState() {
@@ -37,11 +38,13 @@ class _HomeShellState extends State<HomeShell> {
     feedVersion.dispose();
     profileVersion.dispose();
     unreadNotifications.dispose();
+    messagesVersion.dispose();
     super.dispose();
   }
 
   void _onTabChanged() {
     if (tabs.index != 4) _refreshUnread();
+    if (tabs.index == 0) messagesVersion.value++;
   }
 
   Future<void> _refreshUnread() async {
@@ -129,6 +132,7 @@ class _HomeShellState extends State<HomeShell> {
               api: social,
               onSessionExpired: _leaveToAuth,
               refreshSignal: feedVersion,
+              messagesRefreshSignal: messagesVersion,
             );
           case 1:
             return DiscoverScreen(

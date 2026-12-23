@@ -514,6 +514,9 @@ WITH blocked AS (
   WHERE (follower_id = $1 AND following_id = $2) OR (follower_id = $2 AND following_id = $1)
 ), requests AS (
   DELETE FROM follow_requests WHERE (requester_id=$1 AND recipient_id=$2) OR (requester_id=$2 AND recipient_id=$1)
+), threads AS (
+  DELETE FROM conversations
+  WHERE user_low = LEAST($1::uuid, $2::uuid) AND user_high = GREATEST($1::uuid, $2::uuid)
 ), cleaned AS (
   DELETE FROM notifications
   WHERE (actor_id = $1 AND recipient_id = $2) OR (actor_id = $2 AND recipient_id = $1)
