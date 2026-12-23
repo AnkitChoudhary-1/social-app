@@ -175,7 +175,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       notice = '';
     });
     try {
-      if (wasFollowing) {
+      if (wasFollowing || user.followRequested) {
         await widget.api.unfollow(user.username);
       } else {
         await widget.api.follow(user.username);
@@ -185,10 +185,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         users = users
             .map((item) => item.username == user.username
                 ? item.copyWith(
-                    isFollowing: !wasFollowing,
+                    isFollowing: !wasFollowing && !user.followRequested && !user.isPrivate,
+                    followRequested: !wasFollowing && !user.followRequested && user.isPrivate,
                     followerCount: wasFollowing
                         ? (item.followerCount > 0 ? item.followerCount - 1 : 0)
-                        : item.followerCount + 1,
+                        : (user.isPrivate || user.followRequested ? item.followerCount : item.followerCount + 1),
                   )
                 : item)
             .toList();
@@ -354,7 +355,7 @@ class _DiscoverTile extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
         child: Row(
           children: [
-            UserAvatar(username: user.username, radius: 22),
+            UserAvatar(username: user.username, avatarUrl: user.avatarUrl, radius: 22),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -392,7 +393,7 @@ class _DiscoverTile extends StatelessWidget {
                 child: busy
                     ? const CupertinoActivityIndicator(radius: 8)
                     : Text(
-                        user.isFollowing ? 'Following' : 'Follow',
+                        user.isFollowing ? 'Following' : user.followRequested ? 'Requested' : 'Follow',
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,

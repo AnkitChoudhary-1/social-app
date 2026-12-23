@@ -5,7 +5,7 @@ import 'auth_api.dart';
 class UserProfile {
   final String userId, username, displayName, bio, avatarUrl;
   final int followerCount, followingCount, postCount;
-  final bool isFollowing, isBlocked, isMe;
+  final bool isFollowing, isBlocked, isMe, isPrivate, followRequested, canViewContent;
   final DateTime? createdAt;
 
   const UserProfile({
@@ -19,6 +19,9 @@ class UserProfile {
     required this.postCount,
     required this.isFollowing,
     this.isBlocked = false,
+    this.isPrivate = false,
+    this.followRequested = false,
+    this.canViewContent = true,
     required this.isMe,
     this.createdAt,
   });
@@ -34,6 +37,9 @@ class UserProfile {
         postCount: (json['post_count'] as num?)?.toInt() ?? 0,
         isFollowing: json['is_following'] == true,
         isBlocked: json['is_blocked'] == true,
+        isPrivate: json['is_private'] == true,
+        followRequested: json['follow_requested'] == true,
+        canViewContent: json['can_view_content'] as bool? ?? true,
         isMe: json['is_me'] == true,
         createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
       );
@@ -41,6 +47,9 @@ class UserProfile {
   UserProfile copyWith({
     bool? isFollowing,
     bool? isBlocked,
+    bool? isPrivate,
+    bool? followRequested,
+    bool? canViewContent,
     String? avatarUrl,
     int? followerCount,
     int? followingCount,
@@ -56,6 +65,9 @@ class UserProfile {
         postCount: postCount,
         isFollowing: isFollowing ?? this.isFollowing,
         isBlocked: isBlocked ?? this.isBlocked,
+        isPrivate: isPrivate ?? this.isPrivate,
+        followRequested: followRequested ?? this.followRequested,
+        canViewContent: canViewContent ?? this.canViewContent,
         isMe: isMe,
         createdAt: createdAt,
       );
@@ -102,6 +114,7 @@ class PostItem {
   }
 
   PostItem copyWith({
+    String? caption,
     int? likeCount,
     int? commentCount,
     bool? liked,
@@ -109,7 +122,7 @@ class PostItem {
   }) =>
       PostItem(
         id: id,
-        caption: caption,
+        caption: caption ?? this.caption,
         imageUrl: imageUrl,
         authorUserId: authorUserId,
         authorUsername: authorUsername,
@@ -286,11 +299,12 @@ class SocialApi {
   }
 
   Future<UserProfile> updateProfile(
-      {String? username, String? displayName, String? bio}) async {
+      {String? username, String? displayName, String? bio, bool? isPrivate}) async {
     final body = <String, dynamic>{
       if (username != null) 'username': username,
       if (displayName != null) 'display_name': displayName,
       if (bio != null) 'bio': bio,
+      if (isPrivate != null) 'is_private': isPrivate,
     };
     final response = await auth.authorizedRequest('PATCH', '/v1/me',
         bodyBytes: utf8.encode(jsonEncode(body)));
@@ -342,6 +356,35 @@ class SocialApi {
   Future<void> deletePost(String id) async {
     final response = await auth.authorizedRequest(
         'DELETE', '/v1/posts/${Uri.encodeComponent(id)}');
+    _expect(response, 204);
+  }
+
+  Future<PostItem> post(String id) async {
+    final response = await auth.authorizedRequest('GET', '/v1/posts/${Uri.encodeComponent(id)}');
+    return PostItem.fromJson(_expect(response, 200));
+  }
+
+  Future<PostItem> updateCaption(String id, String caption) async {
+    final response = await auth.authorizedRequest('PATCH', '/v1/posts/${Uri.encodeComponent(id)}',
+      bodyBytes: utf8.encode(jsonEncode({'caption': caption})));
+    return PostItem.fromJson(_expect(response, 200));
+  }
+
+  Future<List<int>> postImage(String id) async {
+    final response = await auth.authorizedRequest('GET', '/v1/posts/${Uri.encodeComponent(id)}/image');
+    if (response.statusCode != 200) throw SocialException(_errorMessage(response));
+    return response.bodyBytes;
+  }
+
+  Future<UserSearchPage> postLikes(String id, {String? cursor}) =>
+      _followList('/v1/posts/${Uri.encodeComponent(id)}/likes', cursor: cursor);
+
+  Future<UserSearchPage> followRequests({String? cursor}) =>
+      _followList('/v1/follow-requests', cursor: cursor);
+
+  Future<void> respondFollowRequest(String id, {required bool accept}) async {
+    final response = await auth.authorizedRequest(accept ? 'POST' : 'DELETE',
+      '/v1/follow-requests/${Uri.encodeComponent(id)}');
     _expect(response, 204);
   }
 

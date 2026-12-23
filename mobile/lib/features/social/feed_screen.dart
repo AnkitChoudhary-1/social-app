@@ -5,6 +5,8 @@ import 'comments_screen.dart';
 import 'profile_screen.dart';
 import 'time_format.dart';
 import 'user_avatar.dart';
+import 'post_image.dart';
+import 'post_detail_screen.dart';
 
 class FeedScreen extends StatefulWidget {
   const FeedScreen(
@@ -327,7 +329,13 @@ class _FeedScreenState extends State<FeedScreen> {
               SliverList(
                 delegate: SliverChildBuilderDelegate(
                   (context, index) => PostCard(
+                    api: widget.api,
                     post: posts[index],
+                    onOpenPost: (p) async {
+                      await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => PostDetailScreen(
+                        api: widget.api, postId: p.id, onSessionExpired: widget.onSessionExpired)));
+                      if (mounted) _load(clear: true);
+                    },
                     onOpenProfile: _openProfile,
                     onToggleLike: _toggleLike,
                     onToggleBookmark: _toggleBookmark,
@@ -358,13 +366,17 @@ class _FeedScreenState extends State<FeedScreen> {
 class PostCard extends StatelessWidget {
   const PostCard({
     super.key,
+    required this.api,
     required this.post,
     required this.onOpenProfile,
     required this.onToggleLike,
     this.onToggleBookmark,
     required this.onOpenComments,
+    this.onOpenPost,
   });
   final PostItem post;
+  final SocialApi api;
+  final ValueChanged<PostItem>? onOpenPost;
   final ValueChanged<String> onOpenProfile;
   final ValueChanged<PostItem> onToggleLike;
   final ValueChanged<PostItem>? onToggleBookmark;
@@ -417,23 +429,11 @@ class PostCard extends StatelessWidget {
               ),
             ),
           ),
-          AspectRatio(
+          GestureDetector(
+            onTap: onOpenPost == null ? null : () => onOpenPost!(post),
+            child: AspectRatio(
             aspectRatio: 1,
-            child: Image.network(
-              post.imageUrl,
-              fit: BoxFit.cover,
-              loadingBuilder: (context, child, progress) => progress == null
-                  ? child
-                  : Container(
-                      color: CupertinoColors.systemGrey6.resolveFrom(context),
-                      alignment: Alignment.center,
-                      child: const CupertinoActivityIndicator(),
-                    ),
-              errorBuilder: (_, __, ___) => Container(
-                color: CupertinoColors.systemGrey5.resolveFrom(context),
-                alignment: Alignment.center,
-                child: const Icon(CupertinoIcons.photo, size: 36),
-              ),
+            child: PostImage(api: api, postId: post.id),
             ),
           ),
           Padding(
@@ -493,6 +493,9 @@ class PostCard extends StatelessWidget {
                 ),
               ),
             ),
+          if (onOpenPost != null) CupertinoButton(
+            key: ValueKey('open-post-${post.id}'),
+            onPressed: () => onOpenPost!(post), child: const Text('View post and likes')),
         ],
       ),
     );

@@ -1,7 +1,9 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
-import 'comments_screen.dart';
+import 'post_detail_screen.dart';
+import 'post_image.dart';
+import 'people_screen.dart';
 import 'profile_screen.dart';
 import 'time_format.dart';
 import 'user_avatar.dart';
@@ -173,18 +175,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     await _markOneRead(item);
     if (!mounted) return;
     if (item.postId != null && item.postId!.isNotEmpty) {
-      final post = PostItem(
-        id: item.postId!,
-        caption: item.postCaption ?? '',
-        imageUrl: item.postImageUrl ?? '',
-        authorUserId: '',
-        authorUsername: '',
-        authorDisplayName: '',
-      );
       await Navigator.of(context).push(CupertinoPageRoute(
-          builder: (_) => CommentsScreen(
+          builder: (_) => PostDetailScreen(
                 api: widget.api,
-                post: post,
+                postId: item.postId!,
                 onSessionExpired: widget.onSessionExpired,
               )));
     } else if (item.actorUsername.isNotEmpty) {
@@ -235,6 +229,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           controller: scroll,
           slivers: [
             CupertinoSliverRefreshControl(onRefresh: () => _load(clear: true)),
+            SliverToBoxAdapter(child: CupertinoButton(onPressed: () async {
+              await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => PeopleScreen(
+                api: widget.api, onSessionExpired: widget.onSessionExpired)));
+              if (mounted) _load(clear: true);
+            }, child: const Text('Follow requests'))),
             if (notice.isNotEmpty)
               SliverToBoxAdapter(
                 child: Padding(
@@ -339,16 +338,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                 item.postImageUrl!.isNotEmpty)
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(6),
-                                child: Image.network(item.postImageUrl!,
-                                    width: 44,
-                                    height: 44,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, __, ___) => Container(
-                                          width: 44,
-                                          height: 44,
-                                          color: CupertinoColors.systemGrey4
-                                              .resolveFrom(context),
-                                        )),
+                                child: SizedBox(
+                                     width: 44,
+                                     height: 44,
+                                     child: PostImage(api: widget.api, postId: item.postId!)),
                               ),
                           ],
                         ),

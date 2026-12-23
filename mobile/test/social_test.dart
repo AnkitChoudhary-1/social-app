@@ -12,6 +12,8 @@ import 'package:social_app/features/social/create_post_screen.dart';
 import 'package:social_app/features/social/discover_screen.dart';
 import 'package:social_app/features/social/feed_screen.dart';
 import 'package:social_app/features/social/notifications_screen.dart';
+import 'package:social_app/features/social/people_screen.dart';
+import 'package:social_app/features/social/post_detail_screen.dart';
 import 'package:social_app/features/social/profile_screen.dart';
 
 class MemoryStore implements SessionStore {
@@ -99,11 +101,127 @@ void main() {
     expect(body, contains('photo.png'));
   });
 
+  test('post details, likes, images and follow requests use authenticated routes', () async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    final calls = <http.Request>[];
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        calls.add(r);
+        final path = r.url.path;
+        Map<String, dynamic> post(String caption) => {
+              'id': 'p1',
+              'caption': caption,
+              'image_url': '/v1/posts/p1/image',
+              'author': {
+                'user_id': 'me',
+                'username': 'me_user',
+                'display_name': 'Me',
+              },
+            };
+        if (path == '/v1/me' && r.method == 'PATCH') {
+          final body = jsonDecode(r.body) as Map<String, dynamic>;
+          return http.Response(
+              jsonEncode({
+                'user_id': 'me',
+                'username': 'me_user',
+                'display_name': 'Me',
+                'follower_count': 0,
+                'following_count': 0,
+                'post_count': 1,
+                'is_following': false,
+                'is_me': true,
+                'is_private': body['is_private'],
+              }),
+              200);
+        }
+        if (path == '/v1/posts/p1' && r.method == 'GET') {
+          return http.Response(jsonEncode(post('old')), 200);
+        }
+        if (path == '/v1/posts/p1' && r.method == 'PATCH') {
+          final body = jsonDecode(r.body) as Map<String, dynamic>;
+          return http.Response(
+              jsonEncode(post(body['caption'] as String)), 200);
+        }
+        if (path == '/v1/posts/p1/image' && r.method == 'GET') {
+          return http.Response.bytes([137, 80, 78, 71], 200,
+              headers: {'content-type': 'image/png'});
+        }
+        if (path == '/v1/posts/p1/likes' && r.method == 'GET') {
+          return http.Response(
+              jsonEncode({
+                'users': [
+                  {
+                    'user_id': 'bob',
+                    'username': 'bob_1',
+                    'display_name': 'Bob',
+                    'follower_count': 0,
+                    'following_count': 0,
+                    'post_count': 0,
+                    'is_following': false,
+                    'is_me': false,
+                    'is_private': true,
+                    'can_view_content': false,
+                  }
+                ],
+                'next_cursor': 'cursor-2',
+              }),
+              200);
+        }
+        if (path == '/v1/follow-requests' && r.method == 'GET') {
+          return http.Response(jsonEncode({'users': []}), 200);
+        }
+        if (path.startsWith('/v1/follow-requests/') &&
+            (r.method == 'POST' || r.method == 'DELETE')) {
+          return http.Response('', 204);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+
+    final updated = await api.updateProfile(isPrivate: true);
+    expect(updated.isPrivate, isTrue);
+    expect(jsonDecode(calls.last.body), {'is_private': true});
+
+    final loaded = await api.post('p1');
+    expect(loaded.caption, 'old');
+    final edited = await api.updateCaption('p1', 'new');
+    expect(edited.caption, 'new');
+    final image = await api.postImage('p1');
+    expect(image, [137, 80, 78, 71]);
+    final likes = await api.postLikes('p1', cursor: 'cursor-1');
+    expect(likes.users.single.username, 'bob_1');
+    expect(likes.users.single.isPrivate, isTrue);
+    expect(likes.users.single.canViewContent, isFalse);
+    expect(likes.nextCursor, 'cursor-2');
+    expect(calls.last.url.queryParameters['cursor'], 'cursor-1');
+    await api.followRequests();
+    await api.respondFollowRequest('bob', accept: true);
+    await api.respondFollowRequest('bob', accept: false);
+    expect(
+        calls.any((r) =>
+            r.method == 'POST' &&
+            r.url.path == '/v1/follow-requests/bob' &&
+            r.headers['Authorization'] == 'Bearer a'),
+        isTrue);
+    expect(
+        calls.any((r) =>
+            r.method == 'DELETE' &&
+            r.url.path == '/v1/follow-requests/bob' &&
+            r.headers['Authorization'] == 'Bearer a'),
+        isTrue);
+  });
+
   testWidgets('profile follows and edits profile', (t) async {
     final store = MemoryStore()
       ..access = 'a'
       ..refresh = 'r';
     var following = false;
+    var isPrivate = false;
+    var myDisplayName = 'Me';
     final calls = <http.Request>[];
     Map<String, dynamic> profile({
       required String username,
@@ -120,6 +238,7 @@ void main() {
           'post_count': 0,
           'is_following': following,
           'is_me': isMe,
+          'is_private': isMe ? isPrivate : false,
         };
     final api = SocialApi(AuthApi(
       baseUri: Uri.https('example.test'),
@@ -144,11 +263,13 @@ void main() {
         if (path == '/v1/me' && r.method == 'GET') {
           return http.Response(
               jsonEncode(
-                  profile(username: 'me_user', displayName: 'Me', isMe: true)),
+                   profile(username: 'me_user', displayName: myDisplayName, isMe: true)),
               200);
         }
         if (path == '/v1/me' && r.method == 'PATCH') {
           final body = jsonDecode(r.body) as Map<String, dynamic>;
+          myDisplayName = body['display_name'] as String;
+          isPrivate = body['is_private'] as bool;
           return http.Response(
               jsonEncode(profile(
                   username: body['username'] as String,
@@ -183,12 +304,268 @@ void main() {
     await t.pumpAndSettle();
     await t.enterText(
         find.byKey(const ValueKey('profile-display-name')), 'New Name');
+    await t.tap(find.byKey(const ValueKey('private-account')));
+    await t.pump();
     await t.ensureVisible(find.byKey(const ValueKey('save-profile')));
     await t.tap(find.byKey(const ValueKey('save-profile')));
     await t.pumpAndSettle();
     expect(find.text('New Name'), findsOneWidget);
+    expect(isPrivate, isTrue);
     final patch = calls.where((r) => r.method == 'PATCH').single;
     expect(jsonDecode(patch.body), containsPair('display_name', 'New Name'));
+    expect(jsonDecode(patch.body), containsPair('is_private', true));
+  });
+
+  testWidgets('private profile requests access and hides posts', (t) async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    final calls = <http.Request>[];
+    var requested = false;
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        calls.add(r);
+        if (r.url.path == '/v1/profiles/alice' && r.method == 'GET') {
+          return http.Response(
+              jsonEncode({
+                'user_id': 'alice',
+                'username': 'alice',
+                'display_name': 'Alice',
+                'bio': '',
+                'follower_count': 1,
+                'following_count': 0,
+                'post_count': 2,
+                'is_following': false,
+                'is_me': false,
+                'is_private': true,
+                'follow_requested': requested,
+                'can_view_content': false,
+              }),
+              200);
+        }
+        if (r.url.path == '/v1/profiles/alice/follow' &&
+            r.method == 'POST') {
+          requested = true;
+          return http.Response('', 204);
+        }
+        if (r.url.path == '/v1/profiles/alice/follow' &&
+            r.method == 'DELETE') {
+          requested = false;
+          return http.Response('', 204);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+    await t.pumpWidget(CupertinoApp(
+      home: ProfileScreen(
+          api: api, username: 'alice', onSessionExpired: () {}),
+    ));
+    await t.pumpAndSettle();
+    expect(find.text('This account is private. Follow to request access.'),
+        findsOneWidget);
+    expect(find.text('Follow'), findsOneWidget);
+    expect(calls.where((r) => r.url.path == '/v1/profiles/alice/posts'),
+        isEmpty);
+
+    await t.tap(find.text('Follow'));
+    await t.pumpAndSettle();
+    expect(find.text('Requested'), findsOneWidget);
+    expect(calls.any((r) => r.url.path == '/v1/profiles/alice/posts'), isFalse);
+
+    await t.tap(find.text('Requested'));
+    await t.pumpAndSettle();
+    expect(find.text('Follow'), findsOneWidget);
+    expect(
+        calls.any((r) =>
+            r.method == 'DELETE' &&
+            r.url.path == '/v1/profiles/alice/follow'),
+        isTrue);
+  });
+
+  testWidgets('post detail edits caption, opens likers and streams photo', (t) async {
+    t.view.physicalSize = const Size(400, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    final calls = <http.Request>[];
+    var caption = 'old caption';
+    final png = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+    Map<String, dynamic> post() => {
+          'id': 'p1',
+          'caption': caption,
+          'image_url': '/v1/posts/p1/image',
+          'created_at': '2026-12-22T10:00:00Z',
+          'author': {
+            'user_id': 'me',
+            'username': 'me_user',
+            'display_name': 'Me',
+          },
+          'like_count': 1,
+          'comment_count': 0,
+          'liked': false,
+          'bookmarked': false,
+        };
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        calls.add(r);
+        final path = r.url.path;
+        if (path == '/v1/posts/p1' && r.method == 'GET') {
+          return http.Response(jsonEncode(post()), 200);
+        }
+        if (path == '/v1/posts/p1' && r.method == 'PATCH') {
+          caption = (jsonDecode(r.body) as Map<String, dynamic>)['caption']
+              as String;
+          return http.Response(jsonEncode(post()), 200);
+        }
+        if (path == '/v1/posts/p1/image') {
+          return http.Response.bytes(png, 200,
+              headers: {'content-type': 'image/png'});
+        }
+        if (path == '/v1/me' && r.method == 'GET') {
+          return http.Response(
+              jsonEncode({
+                'user_id': 'me',
+                'username': 'me_user',
+                'display_name': 'Me',
+                'follower_count': 0,
+                'following_count': 0,
+                'post_count': 1,
+                'is_following': false,
+                'is_me': true,
+              }),
+              200);
+        }
+        if (path == '/v1/posts/p1/likes') {
+          return http.Response(
+              jsonEncode({
+                'users': [
+                  {
+                    'user_id': 'bob',
+                    'username': 'bob_1',
+                    'display_name': 'Bob',
+                    'follower_count': 0,
+                    'following_count': 0,
+                    'post_count': 0,
+                    'is_following': false,
+                    'is_me': false,
+                  }
+                ],
+              }),
+              200);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+    await t.pumpWidget(CupertinoApp(
+      home: PostDetailScreen(
+          api: api, postId: 'p1', onSessionExpired: () {}),
+    ));
+    await t.pumpAndSettle();
+    expect(find.textContaining('old caption'), findsOneWidget);
+    final imageRequest =
+        calls.lastWhere((r) => r.url.path == '/v1/posts/p1/image');
+    expect(imageRequest.headers['Authorization'], 'Bearer a');
+
+    await t.ensureVisible(find.text('Edit caption'));
+    await t.tap(find.text('Edit caption'));
+    await t.pumpAndSettle();
+    await t.enterText(
+        find.byKey(const ValueKey('edit-caption')), 'new caption');
+    await t.tap(find.text('Save caption'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('new caption'), findsOneWidget);
+    expect(find.textContaining('old caption'), findsNothing);
+    final patch = calls.lastWhere(
+        (r) => r.method == 'PATCH' && r.url.path == '/v1/posts/p1');
+    expect(jsonDecode(patch.body), {'caption': 'new caption'});
+
+    await t.ensureVisible(find.textContaining('View likes'));
+    await t.tap(find.textContaining('View likes'));
+    await t.pumpAndSettle();
+    expect(find.text('@bob_1'), findsOneWidget);
+    expect(calls.any((r) => r.url.path == '/v1/posts/p1/likes' &&
+        r.headers['Authorization'] == 'Bearer a'), isTrue);
+  });
+
+  testWidgets('follow requests accept and decline', (t) async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    final calls = <http.Request>[];
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        calls.add(r);
+        if (r.url.path == '/v1/follow-requests' && r.method == 'GET') {
+          return http.Response(
+              jsonEncode({
+                'users': [
+                  {
+                    'user_id': 'bob',
+                    'username': 'bob_1',
+                    'display_name': 'Bob',
+                    'follower_count': 0,
+                    'following_count': 0,
+                    'post_count': 0,
+                    'is_following': false,
+                    'is_me': false,
+                  },
+                  {
+                    'user_id': 'carol',
+                    'username': 'carol_1',
+                    'display_name': 'Carol',
+                    'follower_count': 0,
+                    'following_count': 0,
+                    'post_count': 0,
+                    'is_following': false,
+                    'is_me': false,
+                  },
+                ],
+              }),
+              200);
+        }
+        if (r.url.path.startsWith('/v1/follow-requests/') &&
+            (r.method == 'POST' || r.method == 'DELETE')) {
+          return http.Response('', 204);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+    await t.pumpWidget(CupertinoApp(
+      home: PeopleScreen(api: api, onSessionExpired: () {}),
+    ));
+    await t.pumpAndSettle();
+    expect(find.text('@bob_1'), findsOneWidget);
+    expect(find.text('@carol_1'), findsOneWidget);
+
+    await t.tap(find.byKey(const ValueKey('accept-request-bob_1')));
+    await t.pumpAndSettle();
+    expect(find.text('@bob_1'), findsNothing);
+    expect(find.text('@carol_1'), findsOneWidget);
+    expect(
+        calls.any((r) =>
+            r.method == 'POST' &&
+            r.url.path == '/v1/follow-requests/bob'),
+        isTrue);
+
+    await t.tap(find.byKey(const ValueKey('decline-request-carol_1')));
+    await t.pumpAndSettle();
+    expect(find.text('@carol_1'), findsNothing);
+    expect(find.text('No pending follow requests.'), findsOneWidget);
+    expect(
+        calls.any((r) =>
+            r.method == 'DELETE' &&
+            r.url.path == '/v1/follow-requests/carol'),
+        isTrue);
   });
 
   testWidgets('feed likes and comments on a post', (t) async {

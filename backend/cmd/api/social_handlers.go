@@ -127,6 +127,7 @@ func (s *server) updateMe(w http.ResponseWriter, r *http.Request) {
 		Username    *string `json:"username"`
 		DisplayName *string `json:"display_name"`
 		Bio         *string `json:"bio"`
+		IsPrivate   *bool   `json:"is_private"`
 	}
 	if !decodeJSONBody(w, r, &input) {
 		return
@@ -134,7 +135,7 @@ func (s *server) updateMe(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
 	profile, err := s.social.UpdateProfile(ctx, userID, social.ProfileUpdate{
-		Username: input.Username, DisplayName: input.DisplayName, Bio: input.Bio,
+		Username: input.Username, DisplayName: input.DisplayName, Bio: input.Bio, IsPrivate: input.IsPrivate,
 	})
 	if err != nil {
 		s.writeSocialError(w, err)

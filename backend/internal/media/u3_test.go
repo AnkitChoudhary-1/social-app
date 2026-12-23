@@ -135,6 +135,41 @@ func TestU3PutDeleteAndPresign(t *testing.T) {
 		t.Fatalf("signed GET = %d %q", resp.StatusCode, body)
 	}
 	<-requests
+
+	streamed, err := store.Open(ctx, "posts/abc.png")
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	streamedBody, err := io.ReadAll(streamed)
+	streamed.Close()
+	if err != nil || string(streamedBody) != "image-bytes" {
+		t.Fatalf("Open() body = %q, %v", streamedBody, err)
+	}
+	direct := <-requests
+	if direct.method != http.MethodGet || direct.path != "/media-bucket/posts/abc.png" ||
+		direct.query != "" || !strings.Contains(direct.auth, "SignedHeaders=host;user-agent;x-amz-content-sha256;x-amz-date") {
+		t.Fatalf("unexpected streamed GET request: %+v", direct)
+	}
+}
+
+func TestU3OpenRejectsStorageErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+	endpoint, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &U3{
+		endpoint: endpoint, bucket: "media-bucket", region: "auto",
+		accessKey: "GKtestaccesskey", secretKey: "test-secret-key", client: server.Client(),
+		now: func() time.Time { return time.Date(2026, 12, 22, 11, 0, 0, 0, time.UTC) },
+	}
+	body, err := store.Open(context.Background(), "posts/missing.png")
+	if body != nil || err == nil || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("Open() = %v, %v; want a 404 error", body, err)
+	}
 }
 
 func TestU3ObjectURIValidation(t *testing.T) {

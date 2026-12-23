@@ -3,7 +3,9 @@ import 'package:image_picker/image_picker.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import 'bookmarks_screen.dart';
-import 'comments_screen.dart';
+import 'post_detail_screen.dart';
+import 'post_image.dart';
+import 'people_screen.dart';
 import 'follow_list_screen.dart';
 import 'sessions_screen.dart';
 import 'user_avatar.dart';
@@ -70,7 +72,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
       final loaded = widget.username == null
           ? await widget.api.me()
           : await widget.api.profile(widget.username!);
-      final page = await widget.api.userPosts(loaded.username);
+      final page = loaded.canViewContent
+          ? await widget.api.userPosts(loaded.username)
+          : const PostPage(posts: []);
       if (!mounted) return;
       setState(() {
         profile = loaded;
@@ -137,13 +141,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
       notice = '';
     });
     try {
-      if (current.isFollowing) {
+      if (current.isFollowing || current.followRequested) {
         await widget.api.unfollow(current.username);
       } else {
         await widget.api.follow(current.username);
       }
       final updated = await widget.api.profile(current.username);
-      if (mounted) setState(() => profile = updated);
+      if (mounted) { setState(() => profile = updated); await _load(); }
     } on SessionExpired {
       if (mounted) widget.onSessionExpired();
     } on AuthException catch (e) {
@@ -171,6 +175,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
     if (updated != null && mounted) {
       setState(() => profile = updated);
+      _load();
     }
   }
 
@@ -235,7 +240,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         await widget.api.block(current.username);
       }
       final updated = await widget.api.profile(current.username);
-      if (mounted) setState(() => profile = updated);
+      if (mounted) { setState(() {profile = updated; posts = []; nextCursor = null;}); await _load(); }
     } on SessionExpired {
       if (mounted) widget.onSessionExpired();
     } on AuthException catch (e) {
@@ -325,94 +330,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _openPost(PostItem post) async {
-    final current = profile;
-    final own = current?.isMe == true;
-    final action = await showCupertinoDialog<String>(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: Text('@${post.authorUsername}'),
-        content: SingleChildScrollView(
-          child: Column(
-            children: [
-              const SizedBox(height: 8),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Image.network(post.imageUrl,
-                    height: 220, fit: BoxFit.cover),
-              ),
-              if (post.caption.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Text(post.caption),
-                ),
-              Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Text(
-                  '${post.likeCount} likes · ${post.commentCount} comments',
-                  style: TextStyle(
-                      fontSize: 13,
-                      color: CupertinoColors.secondaryLabel.resolveFrom(ctx)),
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.pop(ctx, 'comments'),
-            child: const Text('Comments'),
-          ),
-          if (own)
-            CupertinoDialogAction(
-              isDestructiveAction: true,
-              onPressed: () => Navigator.pop(ctx, 'delete'),
-              child: const Text('Delete post'),
-            ),
-          CupertinoDialogAction(
-            isDefaultAction: true,
-            onPressed: () => Navigator.pop(ctx, 'close'),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || action == null) return;
-    if (action == 'comments') {
-      await Navigator.of(context).push(CupertinoPageRoute(
-          builder: (_) => CommentsScreen(
-                api: widget.api,
-                post: post,
-                onSessionExpired: widget.onSessionExpired,
-                onCountChanged: (count) {
-                  if (!mounted) return;
-                  setState(() {
-                    posts = posts
-                        .map((item) => item.id == post.id
-                            ? item.copyWith(commentCount: count)
-                            : item)
-                        .toList();
-                  });
-                },
-              )));
-      return;
-    }
-    if (action != 'delete') return;
-    try {
-      await widget.api.deletePost(post.id);
-      if (!mounted) return;
-      setState(() {
-        posts = posts.where((item) => item.id != post.id).toList();
-      });
-      _load();
-    } on SessionExpired {
-      if (mounted) widget.onSessionExpired();
-    } on AuthException catch (e) {
-      if (mounted) setState(() => notice = e.message);
-    } on SocialException catch (e) {
-      if (mounted) setState(() => notice = e.message);
-    } catch (_) {
-      if (mounted) setState(() => notice = 'Could not delete the post.');
-    }
+    await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => PostDetailScreen(
+      api: widget.api, postId: post.id, onSessionExpired: widget.onSessionExpired)));
+    if (mounted) _load();
   }
 
   @override
@@ -490,14 +410,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 _Stat(
                                   current.followerCount,
                                   'Followers',
-                                  onTap: () =>
-                                      _openFollowList(FollowListKind.followers),
+                                  onTap: current.canViewContent ? () =>
+                                      _openFollowList(FollowListKind.followers) : null,
                                 ),
                                 _Stat(
                                   current.followingCount,
                                   'Following',
-                                  onTap: () =>
-                                      _openFollowList(FollowListKind.following),
+                                  onTap: current.canViewContent ? () =>
+                                      _openFollowList(FollowListKind.following) : null,
                                 ),
                               ],
                             ),
@@ -508,6 +428,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 child: const Text('Edit profile'),
                               ),
                               const SizedBox(height: 8),
+                              CupertinoButton(
+                                onPressed: () async {
+                                  await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => PeopleScreen(
+                                    api: widget.api, onSessionExpired: widget.onSessionExpired)));
+                                  if (mounted) _load();
+                                }, child: const Text('Follow requests')),
                               CupertinoButton(
                                 onPressed: _openBookmarks,
                                 child: const Text('Saved posts'),
@@ -531,9 +457,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                       ? const CupertinoActivityIndicator()
                                       : Text(current.isBlocked
                                           ? 'Blocked'
-                                          : current.isFollowing
-                                              ? 'Following'
-                                              : 'Follow'),
+                                           : current.isFollowing
+                                               ? 'Following'
+                                               : current.followRequested ? 'Requested' : 'Follow'),
                                 ),
                               ),
                               const SizedBox(height: 4),
@@ -569,7 +495,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         height: 1,
                         color: CupertinoColors.separator.resolveFrom(context),
                       ),
-                      if (posts.isEmpty)
+                       if (!current.canViewContent)
+                         Padding(padding: const EdgeInsets.all(32), child: Center(child: Text(
+                           current.isBlocked ? 'This account is blocked.' : 'This account is private. Follow to request access.')))
+                       else if (posts.isEmpty)
                         Padding(
                           padding: const EdgeInsets.all(32),
                           child: Center(
@@ -592,16 +521,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             final post = posts[index];
                             return GestureDetector(
                               onTap: () => _openPost(post),
-                              child: Image.network(
-                                post.imageUrl,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => Container(
-                                  color: CupertinoColors.systemGrey5
-                                      .resolveFrom(context),
-                                  alignment: Alignment.center,
-                                  child: const Icon(CupertinoIcons.photo),
-                                ),
-                              ),
+                              child: PostImage(api: widget.api, postId: post.id),
                             );
                           },
                         ),
@@ -669,6 +589,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   late final TextEditingController username, displayName, bio;
   late String avatarUrl;
   bool busy = false;
+  late bool isPrivate;
   String notice = '';
 
   @override
@@ -678,6 +599,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     displayName = TextEditingController(text: widget.initial.displayName);
     bio = TextEditingController(text: widget.initial.bio);
     avatarUrl = widget.initial.avatarUrl;
+    isPrivate = widget.initial.isPrivate;
   }
 
   Future<void> _changeAvatar() async {
@@ -764,7 +686,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       final updated = await widget.api.updateProfile(
           username: value,
           displayName: displayName.text.trim(),
-          bio: bio.text.trim());
+          bio: bio.text.trim(), isPrivate: isPrivate);
       if (mounted) Navigator.of(context).pop(updated);
     } on SessionExpired {
       if (mounted) widget.onSessionExpired();
@@ -858,6 +780,12 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Semantics(liveRegion: true, child: Text(notice)),
               ),
+            Row(children: [
+              const Expanded(child: Text('Private account')),
+              CupertinoSwitch(key: const ValueKey('private-account'), value: isPrivate,
+                onChanged: busy ? null : (value) => setState(() => isPrivate = value)),
+            ]),
+            const Text('Only approved followers can see your posts and follower lists. Existing followers stay. Switching to public accepts pending requests.'),
             const SizedBox(height: 12),
             CupertinoButton.filled(
               key: const ValueKey('save-profile'),

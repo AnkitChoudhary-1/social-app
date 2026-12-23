@@ -12,15 +12,18 @@ Authentication and the social core are implemented:
 - Active-session listing, individual session revocation, logout, and logout-all
 - Refresh-token replay detection that revokes the whole session set
 - Argon2id password hashing, hashed opaque tokens, database-backed rate limits, and SMTP/Resend delivery
-- Automatic profiles (default username `user_<16 hex>`), editable username, display name, and bio
-- Idempotent follow/unfollow and follower/following/post counts
+- Automatic profiles (default username `user_<16 hex>`), editable username, display name, bio, and avatar
+- Public and private profiles with follow requests: cancellation, inbox pagination, approval/decline, automatic approval when switching back to public, and existing followers retained when going private
+- Idempotent follow/unfollow and follower/following/post counts; private profiles restrict posts, follower lists, likers, comments, direct post access, notifications, and image reads to approved followers
+- Blocking (removing follows, follow requests, and notifications, and hiding profile/content/activity), reporting users/posts, and bookmarking posts
 - User search by username or display name, ranked by exact username, username prefix, display-name prefix, then substring
-- Posts with one JPEG/PNG image (up to 5 MB, validated dimensions) plus a caption of up to 2,200 characters
+- Posts with one JPEG/PNG image (up to 5 MB, validated dimensions) plus a caption of up to 2,200 characters; owners can edit captions
+- Post details, authenticated post image retrieval, and paginated liker lists
 - Idempotent post likes, like/comment counts on every post, and comments (1–1,000 characters) with keyset pagination and owner-only deletion
-- Following feed (self plus followed accounts) ordered newest first with keyset cursor pagination
+- Following feed (self plus followed accounts) and global Explore feed ordered newest first with keyset cursor pagination
 - In-app notifications for likes, comments, and new follows, with unread counts, mark-one/mark-all read, and cleanup when likes, follows, comments, or posts are removed
-- Private Altare U3 media bucket with short-lived presigned image URLs
-- Flutter Cupertino flows for signup, verification, reset, login, home feed, Discover user search, create post, likes, comments, Activity notifications with an unread badge, profiles, follow/unfollow, profile editing, post deletion, active sessions, and secure token storage
+- Private Altare U3 media bucket: post images stream through the authenticated, visibility-checked API; avatars use 24-hour presigned URLs
+- Flutter Cupertino flows for signup, verification, reset, login, Following/Explore feeds, Discover search, create post, post details/caption editing/likes/comments, Activity notifications with an unread badge, profiles/follow requests/private accounts, follow lists, profile editing with avatar, blocking/reporting, saved posts, active sessions, and secure token storage
 - Automatic Flutter access-token renewal and startup session restoration
 
 Validation passes with `go test ./...`, `go vet ./...`, `flutter analyze`, and `flutter test`. PostgreSQL integration tests pass against a disposable PostgreSQL 18 instance with `TEST_DATABASE_URL` set.
@@ -32,23 +35,41 @@ All social endpoints require `Authorization: Bearer <access_token>`:
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/v1/me` | Current profile |
-| `PATCH` | `/v1/me` | Update `username`, `display_name`, or `bio` |
-| `GET` | `/v1/profiles/{username}` | Profile and relationship state |
-| `POST` / `DELETE` | `/v1/profiles/{username}/follow` | Follow or unfollow (idempotent, `204`) |
-| `GET` | `/v1/profiles/{username}/posts?limit=&cursor=` | A user's posts |
+| `PATCH` | `/v1/me` | Update `username`, `display_name`, `bio`, or `is_private` |
+| `PUT` / `DELETE` | `/v1/me/avatar` | Upload (`multipart/form-data` field `image`) or remove the current user's avatar |
+| `GET` | `/v1/profiles/{username}` | Profile, privacy, follow/request, block, and content-access state |
+| `POST` / `DELETE` | `/v1/profiles/{username}/follow` | Follow, request access, unfollow, or cancel a pending request (`204`) |
+| `POST` / `DELETE` | `/v1/profiles/{username}/block` | Block or unblock a user (`204`) |
+| `GET` | `/v1/profiles/{username}/followers` | Followers list, paginated |
+| `GET` | `/v1/profiles/{username}/following` | Following list, paginated |
+| `GET` | `/v1/profiles/{username}/posts?limit=&cursor=` | A visible user's posts |
+| `GET` | `/v1/follow-requests?limit=&cursor=` | Current user's incoming follow requests, newest first |
+| `POST` / `DELETE` | `/v1/follow-requests/{user_id}` | Accept or decline a pending request (`204`) |
+| `GET` | `/v1/explore?limit=&cursor=` | Recent visible posts from all accounts |
+| `GET` | `/v1/bookmarks?limit=&cursor=` | Current user's visible saved posts |
 | `GET` | `/v1/search/users?q=&limit=&cursor=` | Search users by username or display name (1–50 character query) |
-| `GET` | `/v1/notifications?limit=&cursor=` | Activity notifications newest first with actor, post thumbnail, and comment preview |
+| `GET` | `/v1/notifications?limit=&cursor=` | Activity notifications newest first with actor, visible post thumbnail, and comment preview |
 | `GET` | `/v1/notifications/unread-count` | Unread notification count (`{"count": n}`) |
 | `POST` | `/v1/notifications/read` | Mark one notification read (`{"id": "..."}`) or all read with an empty body (`204`) |
 | `GET` | `/v1/feed?limit=&cursor=` | Self + followed accounts feed |
 | `POST` | `/v1/posts` | Create a post from `multipart/form-data` with `image` and optional `caption` |
+| `GET` | `/v1/posts/{id}` | Fetch one visible post |
+| `PATCH` | `/v1/posts/{id}` | Owner-only caption update (`{"caption": "..."}`) |
+| `GET` | `/v1/posts/{id}/image` | Authenticated, visibility-checked post image bytes (`private, no-store`) |
 | `DELETE` | `/v1/posts/{id}` | Delete an owned post and its media |
 | `POST` / `DELETE` | `/v1/posts/{id}/like` | Like or unlike a post (idempotent, `204`) |
+| `GET` | `/v1/posts/{id}/likes?limit=&cursor=` | Paginated list of users who liked a visible post |
+| `POST` / `DELETE` | `/v1/posts/{id}/bookmark` | Save or unsave a visible post (idempotent, `204`) |
 | `GET` | `/v1/posts/{id}/comments?limit=&cursor=` | List comments oldest first with keyset pagination |
 | `POST` | `/v1/posts/{id}/comments` | Add a comment (`{"body": "..."}`, 1–1,000 characters) |
-| `DELETE` | `/v1/comments/{id}` | Delete an owned comment |
+| `DELETE` | `/v1/comments/{id}` | Delete an owned comment or one on an owned post |
+| `POST` | `/v1/reports` | Report a `user`, `post`, or `comment` with a reason |
 
-Page size defaults to 20 (maximum 50). Feed and profile post cursors are opaque keyset tokens ordered by `(created_at, id)` descending; comment cursors run ascending. Post responses include `like_count`, `comment_count`, and the viewer's `liked` flag. User search returns profiles with `is_following` and `is_me`, ordered by rank then username; its cursor is opaque over `(rank, username)`. Search treats `%` and `_` as literal characters. Errors use `invalid_query` for an empty or overlong query and `invalid_cursor` for a malformed search cursor. Notification cursors are opaque keyset tokens ordered by `(created_at, id)` descending. Notifications are never created for self-actions; unliking, unfollowing, deleting a comment, or deleting a post removes the matching notifications. Notification routes share the `notify-user` rate limit (600 requests per 15 minutes per user).
+Page size defaults to 20 (maximum 50). Feed, Explore, bookmarks, profile-post, liker, follow-request, and follower-list cursors are opaque keyset tokens; post/follow lists run descending. Post responses include `like_count`, `comment_count`, `liked`, and `bookmarked`. Post profile models include `is_private`, `follow_requested`, and `can_view_content`; `is_blocked` indicates that the viewer blocked the profile. User search returns profiles ordered by rank then username; its cursor is opaque over `(rank, username)`. Search treats `%` and `_` as literal characters. Errors use `invalid_query` for an empty or overlong query and `invalid_cursor` for a malformed cursor. Notification cursors are opaque keyset tokens ordered by `(created_at, id)` descending.
+
+Private accounts keep their existing followers. Following a private account creates a pending request instead of a follow; cancelling is done by unfollowing. Declining deletes the request; accepting creates the follow and its notification. Switching a private account back to public accepts all eligible pending requests. While a post or account is outside the viewer's visibility, all content routes, likes, comments, bookmarks, follow lists, notifications, and image bytes are filtered or return `404`. Blocks also remove follows, pending requests, and notifications in both directions. Notifications are never created for self-actions; unliking, unfollowing, deleting a comment, or deleting a post removes matching notifications. Notification routes share the `notify-user` rate limit (600 requests per 15 minutes per user).
+
+Post images are streamed by the API so access can be revoked when privacy or blocks change. The `image_url` value in post and notification payloads is the authenticated `/v1/posts/{id}/image` path, not a reusable storage URL. Because older clients fetched `image_url` directly without authentication, deploy the API update together with the updated APK; old clients will not render post images after the backend switches to authenticated streaming.
 
 ## Live API
 
@@ -58,7 +79,7 @@ Page size defaults to 20 (maximum 50). Feed and profile post cursors are opaque 
 - Docker App: `social-app-api` in Prague (`cz-prg`), 512 MB RAM, 50% CPU, 5 GB disk
 - Database: Altare managed PostgreSQL `social-app-db` in Asia, 256 MB RAM, 50% CPU, 1 GB disk
 - Database credentials: injected into the app by Altare with `sslmode=require`, stored in the platform's encrypted variables
-- Media: private Altare U3 bucket `social-app-media` (Europe), attached to the app with encrypted S3 credentials; the API signs uploads/deletes directly with SigV4 and returns presigned image URLs valid for 24 hours
+- Media: private Altare U3 bucket `social-app-media` (Europe), attached to the app with encrypted S3 credentials; the API signs uploads/deletes and avatar URLs directly with SigV4, streams post images after auth and visibility checks, and returns avatar URLs valid for 24 hours
 - Image: `ghcr.io/ankitchoudhary-1/social-app-api:latest`, built and published by GitHub Actions
 - Email: DNSExit SMTP relay (`relay.dnsexit.com:587`, STARTTLS) from `Social App <noreply@isolate.work.gd>` using encrypted `SMTP_*` variables
 - Sending domain: `isolate.work.gd` from DNSExit with SPF (`v=spf1 include:dnsexit.com -all`), DKIM (`relay._domainkey`), and DMARC (`p=none`) configured
@@ -92,7 +113,7 @@ The API reads secrets from the environment; never commit them.
 | `RESEND_API_KEY` | Optional Resend sending API key. When set, Resend is used instead of SMTP. |
 | `RESEND_FROM` | Verified Resend sender, for example `Social App <noreply@your-domain>`. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | TLS SMTP delivery when Resend is not configured (production uses DNSExit: `relay.dnsexit.com`, port `587`, sender `Social App <noreply@isolate.work.gd>`). |
-| `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_FORCE_PATH_STYLE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | U3/S3-compatible media storage (injected by `altr u3 attach social-app-media social-app-api`; the bucket is private and images are served via presigned URLs). Without these variables, image posting is disabled and social endpoints return `media_not_configured` for uploads. |
+| `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_FORCE_PATH_STYLE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | U3/S3-compatible media storage (injected by `altr u3 attach social-app-media social-app-api`; the bucket is private and post images are streamed by the API after access checks). Without these variables, image posting is disabled and social endpoints return `media_not_configured` for uploads. |
 | `LISTEN_ADDR` | API listen address (default `:8080`). |
 | `MIGRATIONS_DIR` | Migration directory (default `migrations`; container image uses `/app/migrations`). |
 | `TRUST_PROXY` | Set to `1` only behind a reverse proxy that manages `X-Forwarded-For` (enabled in the production image). |
