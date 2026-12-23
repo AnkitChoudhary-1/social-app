@@ -2,7 +2,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import 'comments_screen.dart';
-import 'feed_screen.dart';
+import 'post_card.dart';
 import 'people_screen.dart';
 import 'profile_screen.dart';
 

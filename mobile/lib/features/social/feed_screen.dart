@@ -3,11 +3,9 @@ import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import 'comments_screen.dart';
 import 'messages_screen.dart';
-import 'profile_screen.dart';
-import 'time_format.dart';
-import 'user_avatar.dart';
-import 'post_image.dart';
+import 'post_card.dart';
 import 'post_detail_screen.dart';
+import 'profile_screen.dart';
 
 class FeedScreen extends StatefulWidget {
   const FeedScreen(
@@ -15,11 +13,13 @@ class FeedScreen extends StatefulWidget {
       required this.api,
       required this.onSessionExpired,
       this.refreshSignal,
-      this.messagesRefreshSignal});
+      this.messagesRefreshSignal,
+      this.onOpenDiscover});
   final SocialApi api;
   final VoidCallback onSessionExpired;
   final Listenable? refreshSignal;
   final Listenable? messagesRefreshSignal;
+  final VoidCallback? onOpenDiscover;
 
   @override
   State<FeedScreen> createState() => _FeedScreenState();
@@ -28,7 +28,6 @@ class FeedScreen extends StatefulWidget {
 enum _FeedScope { following, explore }
 
 class _FeedScreenState extends State<FeedScreen> {
-  final search = TextEditingController();
   final scroll = ScrollController();
   _FeedScope scope = _FeedScope.following;
   int _loadVersion = 0;
@@ -54,7 +53,6 @@ class _FeedScreenState extends State<FeedScreen> {
     widget.messagesRefreshSignal?.removeListener(_onMessagesRefreshSignal);
     scroll.removeListener(_onScroll);
     scroll.dispose();
-    search.dispose();
     super.dispose();
   }
 
@@ -128,6 +126,7 @@ class _FeedScreenState extends State<FeedScreen> {
         nextCursor = page.nextCursor;
         loading = false;
       });
+      _maybeLoadMore();
     } on SessionExpired {
       if (mounted && version == _loadVersion) widget.onSessionExpired();
     } on AuthException catch (e) {
@@ -156,7 +155,7 @@ class _FeedScreenState extends State<FeedScreen> {
 
   Future<void> _loadMore() async {
     final cursor = nextCursor;
-    if (cursor == null || loadingMore) return;
+    if (cursor == null || loadingMore || loading) return;
     final version = _loadVersion;
     setState(() => loadingMore = true);
     try {
@@ -164,8 +163,9 @@ class _FeedScreenState extends State<FeedScreen> {
       if (!mounted || version != _loadVersion) return;
       setState(() {
         posts = [...posts, ...page.posts];
-        nextCursor = page.nextCursor;
+        nextCursor = page.posts.isEmpty ? null : page.nextCursor;
       });
+      _maybeLoadMore();
     } on SessionExpired {
       if (mounted && version == _loadVersion) widget.onSessionExpired();
     } on AuthException catch (e) {
@@ -177,8 +177,25 @@ class _FeedScreenState extends State<FeedScreen> {
         setState(() => notice = 'Could not load more posts.');
       }
     } finally {
-      if (mounted && version == _loadVersion) setState(() => loadingMore = false);
+      if (mounted && version == _loadVersion) {
+        setState(() => loadingMore = false);
+      }
     }
+  }
+
+  void _maybeLoadMore() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !scroll.hasClients ||
+          nextCursor == null ||
+          loading ||
+          loadingMore) {
+        return;
+      }
+      if (scroll.position.maxScrollExtent - scroll.position.pixels < 400) {
+        _loadMore();
+      }
+    });
   }
 
   Future<void> _openProfile(String username) async {
@@ -260,173 +277,46 @@ class _FeedScreenState extends State<FeedScreen> {
               onCountChanged: (count) {
                 final current = posts.where((item) => item.id == post.id);
                 if (current.isEmpty) return;
-                _replacePost(
-                    current.first.copyWith(commentCount: count));
+                _replacePost(current.first.copyWith(commentCount: count));
               },
             )));
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
-    return CupertinoPageScaffold(
-      navigationBar: CupertinoNavigationBar(
-        middle: const Text('Feed'),
-        trailing: Semantics(
-          button: true,
-          label: unreadMessages > 0
-              ? 'Messages, $unreadMessages unread'
-              : 'Messages',
-          child: CupertinoButton(
-            key: const ValueKey('open-messages'),
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            onPressed: _openMessages,
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                const Icon(CupertinoIcons.chat_bubble),
-                if (unreadMessages > 0)
-                  Positioned(
-                    right: -6,
-                    top: -4,
-                    child: Container(
-                      key: const ValueKey('messages-badge'),
-                      constraints:
-                          const BoxConstraints(minWidth: 14, minHeight: 14),
-                      padding: const EdgeInsets.symmetric(horizontal: 3),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: CupertinoColors.systemRed.resolveFrom(context),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        unreadMessages > 99 ? '99+' : '$unreadMessages',
-                        style: const TextStyle(
-                          color: CupertinoColors.white,
-                          fontSize: 9,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
+  Widget _messagesButton(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: unreadMessages > 0
+          ? 'Messages, $unreadMessages unread'
+          : 'Messages',
+      child: CupertinoButton(
+        key: const ValueKey('open-messages'),
+        padding: const EdgeInsets.all(4),
+        onPressed: _openMessages,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            const Icon(CupertinoIcons.chat_bubble, size: 24),
+            if (unreadMessages > 0)
+              Positioned(
+                right: -6,
+                top: -4,
+                child: Container(
+                  key: const ValueKey('messages-badge'),
+                  constraints:
+                      const BoxConstraints(minWidth: 15, minHeight: 15),
+                  padding: const EdgeInsets.symmetric(horizontal: 3),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: CupertinoColors.systemRed.resolveFrom(context),
+                    borderRadius: BorderRadius.circular(8),
                   ),
-              ],
-            ),
-          ),
-        ),
-      ),
-      child: SafeArea(
-        child: CustomScrollView(
-          controller: scroll,
-          slivers: [
-            CupertinoSliverRefreshControl(
-              onRefresh: () => _load(clear: true),
-            ),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-                child: Column(
-                  children: [
-                    CupertinoSearchTextField(
-                      key: const ValueKey('find-user'),
-                      controller: search,
-                      placeholder: 'Find someone by username',
-                      onSubmitted: _openProfile,
+                  child: Text(
+                    unreadMessages > 99 ? '99+' : '$unreadMessages',
+                    style: const TextStyle(
+                      color: CupertinoColors.white,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w700,
                     ),
-                    const SizedBox(height: 10),
-                    SizedBox(
-                      width: double.infinity,
-                      child: CupertinoSlidingSegmentedControl<_FeedScope>(
-                        key: const ValueKey('feed-scope'),
-                        groupValue: scope,
-                        onValueChanged: _selectScope,
-                        children: const {
-                          _FeedScope.following: Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 12),
-                            child: Text('Following'),
-                          ),
-                          _FeedScope.explore: Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 12),
-                            child: Text('Explore'),
-                          ),
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            if (notice.isNotEmpty)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Semantics(liveRegion: true, child: Text(notice)),
-                ),
-              ),
-            if (loading && posts.isEmpty)
-              const SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(child: CupertinoActivityIndicator()),
-              )
-            else if (posts.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Padding(
-                  padding: const EdgeInsets.all(32),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(CupertinoIcons.photo_camera, size: 42),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'Your feed is empty',
-                        style: TextStyle(
-                            fontSize: 20, fontWeight: FontWeight.w600),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        scope == _FeedScope.explore
-                            ? 'No posts yet. Share the first photo from the Create tab.'
-                            : 'Follow people by username above, switch to Explore, or share your first photo from the Create tab.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: muted),
-                      ),
-                      const SizedBox(height: 12),
-                      CupertinoButton(
-                        onPressed: () => _load(clear: true),
-                        child: const Text('Refresh'),
-                      ),
-                    ],
-                  ),
-                ),
-              )
-            else
-              SliverList(
-                delegate: SliverChildBuilderDelegate(
-                  (context, index) => PostCard(
-                    api: widget.api,
-                    post: posts[index],
-                    onOpenPost: (p) async {
-                      await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => PostDetailScreen(
-                        api: widget.api, postId: p.id, onSessionExpired: widget.onSessionExpired)));
-                      if (mounted) _load(clear: true);
-                    },
-                    onOpenProfile: _openProfile,
-                    onToggleLike: _toggleLike,
-                    onToggleBookmark: _toggleBookmark,
-                    onOpenComments: _openComments,
-                  ),
-                  childCount: posts.length,
-                ),
-              ),
-            if (nextCursor != null)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: CupertinoButton(
-                    onPressed: loadingMore ? null : _loadMore,
-                    child: loadingMore
-                        ? const CupertinoActivityIndicator()
-                        : const Text('Load more'),
                   ),
                 ),
               ),
@@ -435,184 +325,154 @@ class _FeedScreenState extends State<FeedScreen> {
       ),
     );
   }
-}
 
-class PostCard extends StatelessWidget {
-  const PostCard({
-    super.key,
-    required this.api,
-    required this.post,
-    required this.onOpenProfile,
-    required this.onToggleLike,
-    this.onToggleBookmark,
-    required this.onOpenComments,
-    this.onOpenPost,
-  });
-  final PostItem post;
-  final SocialApi api;
-  final ValueChanged<PostItem>? onOpenPost;
-  final ValueChanged<String> onOpenProfile;
-  final ValueChanged<PostItem> onToggleLike;
-  final ValueChanged<PostItem>? onToggleBookmark;
-  final ValueChanged<PostItem> onOpenComments;
+  Widget _emptyState(BuildContext context, Color muted) {
+    final following = scope == _FeedScope.following;
+    return SliverFillRemaining(
+      hasScrollBody: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(32, 24, 32, 48),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              following
+                  ? CupertinoIcons.person_2
+                  : CupertinoIcons.photo_on_rectangle,
+              size: 44,
+              color: muted,
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              'Your feed is empty',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              following
+                  ? 'Follow people from Discover to see their photos here, or switch to Explore.'
+                  : 'No posts yet. Share the first photo from the Create tab.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: muted, fontSize: 14, height: 1.35),
+            ),
+            const SizedBox(height: 16),
+            if (following && widget.onOpenDiscover != null)
+              CupertinoButton.filled(
+                key: const ValueKey('empty-find-people'),
+                onPressed: widget.onOpenDiscover,
+                child: const Text('Find people'),
+              )
+            else
+              CupertinoButton(
+                key: const ValueKey('empty-refresh'),
+                onPressed: () => _load(clear: true),
+                child: const Text('Refresh'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
-    return Container(
-      padding: const EdgeInsets.only(bottom: 14),
-      decoration: BoxDecoration(
-        border: Border(
-          bottom:
-              BorderSide(color: CupertinoColors.separator.resolveFrom(context)),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => onOpenProfile(post.authorUsername),
+    return CupertinoPageScaffold(
+      child: CustomScrollView(
+        controller: scroll,
+        slivers: [
+          CupertinoSliverNavigationBar(
+            largeTitle: const Text('Feed'),
+            trailing: _messagesButton(context),
+          ),
+          CupertinoSliverRefreshControl(
+            onRefresh: () => _load(clear: true),
+          ),
+          SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
-              child: Row(
-                children: [
-                  UserAvatar(
-                    username: post.authorUsername,
-                    avatarUrl: post.authorAvatarUrl,
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+              child: CupertinoSlidingSegmentedControl<_FeedScope>(
+                key: const ValueKey('feed-scope'),
+                groupValue: scope,
+                onValueChanged: _selectScope,
+                children: const {
+                  _FeedScope.following: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                    child: Text('Following'),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          post.authorDisplayName.isEmpty
-                              ? '@${post.authorUsername}'
-                              : post.authorDisplayName,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        Text('@${post.authorUsername}',
-                            style: TextStyle(color: muted, fontSize: 13)),
-                      ],
-                    ),
+                  _FeedScope.explore: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                    child: Text('Explore'),
                   ),
-                  Text(relativeTime(post.createdAt),
-                      style: TextStyle(color: muted, fontSize: 12)),
-                ],
+                },
               ),
             ),
           ),
-          GestureDetector(
-            onTap: onOpenPost == null ? null : () => onOpenPost!(post),
-            child: AspectRatio(
-            aspectRatio: 1,
-            child: PostImage(api: api, postId: post.id),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(left: 2, top: 2),
-            child: Row(
-              children: [
-                _PostAction(
-                  key: ValueKey('like-${post.id}'),
-                  icon: post.liked
-                      ? CupertinoIcons.heart_fill
-                      : CupertinoIcons.heart,
-                  color: post.liked
-                      ? CupertinoColors.systemRed.resolveFrom(context)
-                      : CupertinoColors.label.resolveFrom(context),
-                  label: '${post.likeCount}',
-                  semanticsLabel:
-                      post.liked ? 'Unlike post' : 'Like post',
-                  onTap: () => onToggleLike(post),
-                ),
-                const SizedBox(width: 6),
-                _PostAction(
-                  key: ValueKey('comments-${post.id}'),
-                  icon: CupertinoIcons.chat_bubble,
-                  color: CupertinoColors.label.resolveFrom(context),
-                  label: '${post.commentCount}',
-                  semanticsLabel: 'Comments',
-                  onTap: () => onOpenComments(post),
-                ),
-                const Spacer(),
-                if (onToggleBookmark != null)
-                  _PostAction(
-                    key: ValueKey('bookmark-${post.id}'),
-                    icon: post.bookmarked
-                        ? CupertinoIcons.bookmark_fill
-                        : CupertinoIcons.bookmark,
-                    color: CupertinoColors.label.resolveFrom(context),
-                    label: '',
-                    semanticsLabel:
-                        post.bookmarked ? 'Remove bookmark' : 'Save post',
-                    onTap: () => onToggleBookmark!(post),
+          if (notice.isNotEmpty)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: Container(
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: CupertinoColors.systemRed.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
                   ),
-              ],
-            ),
-          ),
-          if (post.caption.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 2, 12, 0),
-              child: Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(
-                      text: '@${post.authorUsername} ',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      notice,
+                      style: TextStyle(
+                        color: CupertinoColors.systemRed.resolveFrom(context),
+                        fontSize: 14,
+                      ),
                     ),
-                    TextSpan(text: post.caption),
-                  ],
+                  ),
                 ),
               ),
             ),
-          if (onOpenPost != null) CupertinoButton(
-            key: ValueKey('open-post-${post.id}'),
-            onPressed: () => onOpenPost!(post), child: const Text('View post and likes')),
+          if (loading && posts.isEmpty)
+            const SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(child: CupertinoActivityIndicator()),
+            )
+          else if (posts.isEmpty)
+            _emptyState(context, muted)
+          else
+            SliverList(
+              delegate: SliverChildBuilderDelegate(
+                (context, index) => PostCard(
+                  api: widget.api,
+                  post: posts[index],
+                  onOpenPost: (p) async {
+                    await Navigator.of(context).push(CupertinoPageRoute(
+                        builder: (_) => PostDetailScreen(
+                            api: widget.api,
+                            postId: p.id,
+                            onSessionExpired: widget.onSessionExpired)));
+                    if (mounted) _load(clear: true);
+                  },
+                  onOpenProfile: _openProfile,
+                  onToggleLike: _toggleLike,
+                  onToggleBookmark: _toggleBookmark,
+                  onOpenComments: _openComments,
+                ),
+                childCount: posts.length,
+              ),
+            ),
+          if (loadingMore)
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Center(child: CupertinoActivityIndicator()),
+              ),
+            )
+          else
+            const SliverToBoxAdapter(child: SizedBox(height: 8)),
         ],
       ),
     );
   }
-}
-
-class _PostAction extends StatelessWidget {
-  const _PostAction({
-    super.key,
-    required this.icon,
-    required this.color,
-    required this.label,
-    required this.semanticsLabel,
-    required this.onTap,
-  });
-  final IconData icon;
-  final Color color;
-  final String label;
-  final String semanticsLabel;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-        button: true,
-        label: semanticsLabel,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 24, color: color),
-                const SizedBox(width: 6),
-                Text(label,
-                    style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w500,
-                        color: color)),
-              ],
-            ),
-          ),
-        ),
-      );
 }

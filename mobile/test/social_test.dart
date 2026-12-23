@@ -1004,6 +1004,36 @@ void main() {
     expect(find.textContaining('hello world'), findsOneWidget);
   });
 
+  testWidgets('feed empty state links to Discover', (t) async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    var opened = false;
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        if (r.url.path == '/v1/feed') {
+          return http.Response('{"posts":[]}', 200);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+    await t.pumpWidget(CupertinoApp(
+      home: FeedScreen(
+        api: api,
+        onSessionExpired: () {},
+        onOpenDiscover: () => opened = true,
+      ),
+    ));
+    await t.pumpAndSettle();
+    expect(find.text('Your feed is empty'), findsOneWidget);
+    expect(find.byKey(const ValueKey('empty-refresh')), findsNothing);
+    await t.tap(find.byKey(const ValueKey('empty-find-people')));
+    await t.pump();
+    expect(opened, isTrue);
+  });
+
   test('messaging endpoints are authenticated, paginated, and validate input',
       () async {
     final store = MemoryStore()

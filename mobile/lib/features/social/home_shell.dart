@@ -133,6 +133,7 @@ class _HomeShellState extends State<HomeShell> {
               onSessionExpired: _leaveToAuth,
               refreshSignal: feedVersion,
               messagesRefreshSignal: messagesVersion,
+              onOpenDiscover: () => tabs.index = 1,
             );
           case 1:
             return DiscoverScreen(
