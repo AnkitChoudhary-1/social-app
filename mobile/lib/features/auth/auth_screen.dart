@@ -144,7 +144,7 @@ class _AuthScreenState extends State<AuthScreen> {
       return const CupertinoPageScaffold(
           child: Center(child: Text('An HTTPS API address is required.')));
     return CupertinoPageScaffold(
-        navigationBar: const CupertinoNavigationBar(middle: Text('Social App')),
+        navigationBar: const CupertinoNavigationBar(middle: Text('Zino')),
         child: SafeArea(
             child: Center(
                 child: ConstrainedBox(

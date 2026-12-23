@@ -102,7 +102,7 @@ func (s *server) sharedPostPage(w http.ResponseWriter, r *http.Request) {
 	if preview.AuthorDisplayName != "" {
 		author = preview.AuthorDisplayName + " (@" + preview.AuthorUsername + ")"
 	}
-	title := html.EscapeString(author + " on Social App")
+	title := html.EscapeString(author + " on Zino")
 	desc := html.EscapeString(preview.Caption)
 	if desc == "" {
 		desc = html.EscapeString("View this shared photo from " + author)

@@ -19,11 +19,11 @@ func (m Mailer) Ready() bool {
 }
 
 func (m Mailer) SendVerification(email, token string) error {
-	return m.send(email, token, "Verify your Social App email", "Verify email", "24 hours")
+	return m.send(email, token, "Verify your Zino email", "Verify email", "24 hours")
 }
 
 func (m Mailer) SendReset(email, token string) error {
-	return m.send(email, token, "Reset your Social App password", "Reset password", "30 minutes")
+	return m.send(email, token, "Reset your Zino password", "Reset password", "30 minutes")
 }
 
 func (m Mailer) send(email, token, subject, screen, lifetime string) error {
@@ -34,7 +34,7 @@ func (m Mailer) send(email, token, subject, screen, lifetime string) error {
 	if err != nil {
 		return err
 	}
-	message := "Paste this code into Social App under " + screen + ". It expires in " + lifetime + ":\r\n\r\n" + token + "\r\n\r\nIf you did not request this, ignore this email. Never share this code.\r\n"
+	message := "Paste this code into Zino under " + screen + ". It expires in " + lifetime + ":\r\n\r\n" + token + "\r\n\r\nIf you did not request this, ignore this email. Never share this code.\r\n"
 	if m.APIKey != "" {
 		return m.sendResend(email, subject, message)
 	}

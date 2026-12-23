@@ -8,7 +8,7 @@ class SocialApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => const CupertinoApp(
         debugShowCheckedModeBanner: false,
-        title: 'Social App',
+        title: 'Zino',
         home: AuthScreen(),
       );
 }
