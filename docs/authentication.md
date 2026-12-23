@@ -3,9 +3,11 @@
 - Passwords use Argon2id with a per-user random salt. Passwords, access tokens, refresh tokens and reset tokens are never logged.
 - Refresh tokens are opaque, rotated on every use, stored only as hashes, and revoked on replay or logout. Access tokens are short-lived.
 - Verification and reset challenges are single-use, expiring, stored only as hashes, and responses remain generic to reduce account enumeration.
-- Login and email-send endpoints require per-IP and per-account rate limits, bounded request bodies, deadlines, and constant-shape failure responses.
+- Every auth and session endpoint has per-IP buckets and, where an account or token is supplied, per-account/token buckets (`signup`, `login`, `refresh`, `logout`, password-reset request/complete, email verification, session list/revoke, logout-all). Identifier keys are SHA-256 hashes, so raw emails, IPs, and tokens are never stored in buckets. Auth failures use generic `429 try_again_later`.
+- Login and email-send endpoints require bounded JSON bodies (`application/json`, 16 KiB, no trailing JSON values), deadlines, and constant-shape failure responses.
 - Flutter stores session secrets only through platform secure storage. It never stores passwords.
 - PostgreSQL connections require TLS in production (`sslmode=require` via Altare's managed connection). Production requires backups, restore tests, secret injection, and structured logs with credential redaction.
+- Request logs contain only `request_id`, method, matched route pattern (`unmatched` for unknown paths), status, and duration. Raw share-link paths such as `/p/{token}`, query strings, headers, bodies, emails, IPs, and user IDs are not logged; startup database/migration/media failures log generic messages without raw connection or SDK errors. See [`security.md`](security.md) for the threat model and remaining operational gaps.
 
 The backend refuses authentication when PostgreSQL or SMTP is not configured. It does not accept credentials in that state.
 
@@ -17,14 +19,14 @@ The backend refuses authentication when PostgreSQL or SMTP is not configured. It
 - PostgreSQL session rotation query contract: drafted in `queries.sql`.
 - Flutter refresh-token storage: uses platform secure storage in `mobile/lib/core/session_store.dart`.
 - Login, refresh, logout, and authenticated session API client: connected through a short-lived access token and secure refresh-token storage.
-- Database-backed login and signup rate-limit buckets: implemented with separate IP and account buckets; raw identifiers are hashed before storage.
+- Database-backed rate-limit buckets for every auth/session endpoint, with separate IP and hashed account/token buckets (`backend/cmd/api/main.go`, `backend/internal/auth/service.go`); covered by disposable-PostgreSQL handler tests in `backend/cmd/api/auth_limits_test.go`.
 - Verification and reset-code delivery: implemented through Resend (`RESEND_API_KEY`, `RESEND_FROM`) or TLS SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`); Resend takes precedence when its API key is set.
 - Email verification endpoint: `POST /v1/auth/verify-email` with `{ "token": "..." }`; the challenge is consumed atomically and expires after 24 hours.
 - Password reset: `POST /v1/auth/password-reset/request` and `POST /v1/auth/password-reset/complete`; reset invalidates every existing session and access token.
 - Device sessions: authenticated `GET /v1/auth/sessions`, `DELETE /v1/auth/sessions/{id}`, and `POST /v1/auth/logout-all`.
 - Refresh replay protection: each refresh operation creates a replacement session and revokes the consumed session in one transaction; revoked/expired refresh tokens cannot be reused.
 
-The PostgreSQL integration test is opt-in through `TEST_DATABASE_URL` and passes against a disposable local PostgreSQL 18 instance. It truncates only the test database tables and does not touch the system database.
+The PostgreSQL integration tests are opt-in through `TEST_DATABASE_URL` and pass against a disposable PostgreSQL instance. They serialize with a PostgreSQL advisory lock and truncate only the test database tables; never point them at a system or production database.
 
 ## Social core security contract
 

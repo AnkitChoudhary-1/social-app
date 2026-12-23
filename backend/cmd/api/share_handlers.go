@@ -147,7 +147,7 @@ func (s *server) sharedPostImage(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := reader.Open(ctx, preview.ImageKey)
 	if err != nil {
-		s.logger.Error("shared post image read failed", "error", err)
+		s.logger.Error("shared post image read failed")
 		writeError(w, http.StatusBadGateway, "media_unavailable")
 		return
 	}
@@ -160,6 +160,6 @@ func (s *server) sharedPostImage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", contentType)
 	if _, err = io.Copy(w, body); err != nil && r.Context().Err() == nil {
-		s.logger.Error("shared post image response interrupted", "error", err)
+		s.logger.Error("shared post image response interrupted")
 	}
 }

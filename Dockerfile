@@ -1,11 +1,15 @@
 FROM golang:1.27-alpine AS build
+ARG VERSION=dev
+ARG COMMIT=unknown
 WORKDIR /src
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend ./
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags='-s -w' -o /out/social-api ./cmd/api
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" -o /out/social-api ./cmd/api
 
 FROM alpine:3.22
+LABEL org.opencontainers.image.source="https://github.com/AnkitChoudhary-1/social-app"
+LABEL org.opencontainers.image.title="social-app-api"
 RUN apk add --no-cache ca-certificates && addgroup -S app && adduser -S -G app app
 WORKDIR /app
 COPY --from=build /out/social-api /app/social-api

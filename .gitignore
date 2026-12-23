@@ -8,3 +8,9 @@ mobile/.flutter-plugins*
 mobile/.packages
 mobile/ios/Pods/
 mobile/android/.gradle/
+mobile/android/key.properties
+*.jks
+*.keystore
+*.p12
+*.aab
+*.apk

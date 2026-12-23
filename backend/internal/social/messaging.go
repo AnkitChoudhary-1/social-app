@@ -242,11 +242,11 @@ func (s *Service) requireConversation(ctx context.Context, viewerID, conversatio
 	err := s.DB.QueryRow(ctx, `
 SELECT EXISTS(
   SELECT 1 FROM conversations c
-  JOIN users vu ON vu.id = $2::uuid AND vu.status = 'active'
+  JOIN users vu ON vu.id = $1::uuid AND vu.status = 'active'
   JOIN users pu ON pu.id = `+conversationPeer+` AND pu.status = 'active'
-  WHERE c.id = $1::uuid AND (c.user_low = $2::uuid OR c.user_high = $2::uuid)
+  WHERE c.id = $2::uuid AND (c.user_low = $1::uuid OR c.user_high = $1::uuid)
     AND `+conversationUnblocked+`
-)`, conversationID, viewerID).Scan(&allowed)
+)`, viewerID, conversationID).Scan(&allowed)
 	if err != nil {
 		return err
 	}
@@ -332,11 +332,11 @@ func (s *Service) SendMessage(ctx context.Context, userID, conversationID, rawBo
 	err = tx.QueryRow(ctx, `
 SELECT c.id
 FROM conversations c
-JOIN users vu ON vu.id = $2::uuid AND vu.status = 'active'
+JOIN users vu ON vu.id = $1::uuid AND vu.status = 'active'
 JOIN users pu ON pu.id = `+conversationPeer+` AND pu.status = 'active'
-WHERE c.id = $1::uuid AND (c.user_low = $2::uuid OR c.user_high = $2::uuid)
+WHERE c.id = $2::uuid AND (c.user_low = $1::uuid OR c.user_high = $1::uuid)
   AND `+conversationUnblocked+`
-FOR UPDATE OF c`, conversationID, userID).Scan(&locked)
+FOR UPDATE OF c`, userID, conversationID).Scan(&locked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Message{}, ErrNotFound
 	}

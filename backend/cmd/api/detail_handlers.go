@@ -129,7 +129,7 @@ func (s *server) postImage(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := reader.Open(ctx, key)
 	if err != nil {
-		s.logger.Error("post image read failed", "error", err)
+		s.logger.Error("post image read failed")
 		writeError(w, 502, "media_unavailable")
 		return
 	}
@@ -142,6 +142,6 @@ func (s *server) postImage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", contentType)
 	if _, err = io.Copy(w, body); err != nil && r.Context().Err() == nil {
-		s.logger.Error("post image response interrupted", "error", err)
+		s.logger.Error("post image response interrupted")
 	}
 }

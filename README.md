@@ -2,6 +2,11 @@
 
 Flutter Cupertino client and Go/PostgreSQL backend for an Instagram-style social app.
 
+Open source under the [MIT License](LICENSE). Security reporting is described in
+[SECURITY.md](SECURITY.md), data practices in [PRIVACY.md](PRIVACY.md), the
+technical threat model in [docs/security.md](docs/security.md), and release
+verification in [docs/release-verification.md](docs/release-verification.md).
+
 ## Current milestone
 
 Authentication and the social core are implemented:
@@ -11,7 +16,8 @@ Authentication and the social core are implemented:
 - Password reset codes (30 minutes), which revoke existing sessions and access tokens
 - Active-session listing, individual session revocation, logout, and logout-all
 - Refresh-token replay detection that revokes the whole session set
-- Argon2id password hashing, hashed opaque tokens, database-backed rate limits, and SMTP/Resend delivery
+- Argon2id password hashing, hashed opaque tokens, database-backed per-IP/per-account/per-user rate limits, and SMTP/Resend delivery
+- Production hardening: pinned CI actions with Go/PostgreSQL integration tests, Flutter tests, `govulncheck`, gitleaks, Dependabot, CodeQL (when public), cosign keyless image signatures with provenance/SBOM, `/version`, and a required release signing key for Android
 - Automatic profiles (default username `user_<16 hex>`), editable username, display name, bio, and avatar
 - Public and private profiles with follow requests: cancellation, inbox pagination, approval/decline, automatic approval when switching back to public, and existing followers retained when going private
 - Idempotent follow/unfollow and follower/following/post counts; private profiles restrict posts, follower lists, likers, comments, direct post access, notifications, and image reads to approved followers
@@ -85,12 +91,13 @@ Post images are streamed by the API so access can be revoked when privacy or blo
 
 - Base URL: `https://social-app-api.go.altare.global`
 - Health check: `GET https://social-app-api.go.altare.global/healthz`
+- Build identifier: `GET https://social-app-api.go.altare.global/version` (returns version and source commit)
 - Deployment: Altare Console, team `Default`
 - Docker App: `social-app-api` in Prague (`cz-prg`), 512 MB RAM, 50% CPU, 5 GB disk
 - Database: Altare managed PostgreSQL `social-app-db` in Asia, 256 MB RAM, 50% CPU, 1 GB disk
 - Database credentials: injected into the app by Altare with `sslmode=require`, stored in the platform's encrypted variables
 - Media: private Altare U3 bucket `social-app-media` (Europe), attached to the app with encrypted S3 credentials; the API signs uploads/deletes and avatar URLs directly with SigV4, streams post images after auth and visibility checks, and returns avatar URLs valid for 24 hours
-- Image: `ghcr.io/ankitchoudhary-1/social-app-api:latest`, built and published by GitHub Actions
+- Image: `ghcr.io/ankitchoudhary-1/social-app-api`, built by GitHub Actions with an immutable `sha-<commit>` tag, a registry digest, provenance/SBOM attestations, and a cosign keyless signature; deploy by mirroring the verified digest and never rely on the mutable `latest` tag (see [docs/release-verification.md](docs/release-verification.md))
 - Email: DNSExit SMTP relay (`relay.dnsexit.com:587`, STARTTLS) from `Social App <noreply@isolate.work.gd>` using encrypted `SMTP_*` variables
 - Sending domain: `isolate.work.gd` from DNSExit with SPF (`v=spf1 include:dnsexit.com -all`), DKIM (`relay._domainkey`), and DMARC (`p=none`) configured
 
@@ -127,6 +134,7 @@ The API reads secrets from the environment; never commit them.
 | `LISTEN_ADDR` | API listen address (default `:8080`). |
 | `MIGRATIONS_DIR` | Migration directory (default `migrations`; container image uses `/app/migrations`). |
 | `TRUST_PROXY` | Set to `1` only behind a reverse proxy that manages `X-Forwarded-For` (enabled in the production image). |
+| `PUBLIC_BASE_URL` | Optional HTTPS origin used when generating external share links; derived from the forwarded host/proto when omitted. |
 
 If `DATABASE_URL` or email delivery is not configured, authentication endpoints return `authentication_not_configured` instead of accepting credentials. If media storage is not configured, image uploads return `media_not_configured`.
 
@@ -148,7 +156,9 @@ flutter build apk --release
 flutter build apk --release --dart-define=API_BASE_URL=https://your-api-host
 ```
 
-The client rejects missing or non-HTTPS API addresses in release mode. The Android project uses application ID `com.ankitchoudhary.socialapp`, label `Social App`, and `INTERNET` permission; release builds currently fall back to Flutter's debug signing config. Configure a private upload keystore (`android/key.properties` + `.jks`, both ignored by git) before publishing to Google Play, and replace the default Flutter launcher icon if desired.
+The client rejects missing or non-HTTPS API addresses in release mode. The Android project uses application ID `com.ankitchoudhary.socialapp`, label `Social App`, and `INTERNET` permission; app-data backup is disabled.
+
+Release builds are signed with the project's production keystore and no longer fall back to Flutter's debug key. Configure it privately in `mobile/android/key.properties` (gitignored) or with `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`; a release build fails fast if the key is missing. Copy `mobile/android/key.properties.example` to start. Keep the keystore and passwords out of git, back them up securely, and verify the APK's certificate against the fingerprint in [docs/release-verification.md](docs/release-verification.md). Replace the default Flutter launcher icon if desired.
 
 ## Local development
 
@@ -161,10 +171,14 @@ DATABASE_URL='postgres:///social_app?sslmode=disable' go run ./cmd/api
 
 ## Backend deployment
 
-Build locally with `docker build -t social-app-api .`. The container runs as an unprivileged user and applies migrations from `/app/migrations` at startup. Configure `DATABASE_URL` plus either the `SMTP_*` variables or `RESEND_API_KEY`/`RESEND_FROM` through the deployment platform's encrypted secret store. Never commit `deploy.env`, SMTP passwords, or API keys.
+Build locally with `docker build -t social-app-api .`. The container runs as an unprivileged user and applies migrations from `/app/migrations` at startup. Configure `DATABASE_URL` plus either the `SMTP_*` variables or `RESEND_API_KEY`/`RESEND_FROM` through the deployment platform's encrypted secret store. Never commit `deploy.env`, SMTP passwords, or API keys. Release images embed the commit and version through build arguments; verify them at `GET /version`.
+
+CI (`.github/workflows/build.yml`) tests Go against a disposable PostgreSQL service and runs Flutter analysis/tests plus gitleaks; on `main` it publishes `ghcr.io/ankitchoudhary-1/social-app-api:sha-<commit>`, provenance/SBOM attestations, and a cosign keyless signature. Verify and pin the image digest as described in [docs/release-verification.md](docs/release-verification.md); avoid deploying the mutable `latest` tag. The workflow token is read-only except for the publish/sign job, and all third-party actions are pinned to commit SHAs. After the repository becomes public, CodeQL runs on pushes and pull requests and dependency review runs on pull requests.
 
 PostgreSQL integration tests execute `TRUNCATE ... CASCADE` and therefore must only run against an isolated disposable database:
 
 ```sh
 TEST_DATABASE_URL='postgres:///social_app_test?sslmode=disable' go test ./... -count=1
 ```
+
+The HTTP handlers' auth rate-limit test (`backend/cmd/api/auth_limits_test.go`) also requires `TEST_DATABASE_URL` and uses the same disposable database.

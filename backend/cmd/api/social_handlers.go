@@ -83,7 +83,7 @@ func (s *server) writeSocialError(w http.ResponseWriter, err error) {
 	case errors.Is(err, social.ErrImageTooLarge):
 		writeError(w, http.StatusRequestEntityTooLarge, "image_too_large")
 	default:
-		s.logger.Error("social request failed", "error", err)
+		s.logger.Error("social request failed")
 		writeError(w, http.StatusInternalServerError, "server_error")
 	}
 }

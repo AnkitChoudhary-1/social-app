@@ -369,4 +369,28 @@ WHERE (user_low=$1 AND user_high=$2) OR (user_low=$2 AND user_high=$1)`, alice, 
 	if remaining != 0 {
 		t.Fatalf("create/block race left %d conversations", remaining)
 	}
+
+	// Regression: peer status must be resolved relative to the viewer, not
+	// to the conversation ID, regardless of UUID ordering in the pair.
+	const lowID, highID = "00000000-0000-0000-0000-000000000001", "ffffffff-ffff-ffff-ffff-ffffffffffff"
+	_, err = pool.Exec(ctx, `INSERT INTO users(id,email,password_hash,email_verified_at,status) VALUES
+		($1,'low@example.test','test-fixture',now(),'active'),
+		($2,'high@example.test','test-fixture',now(),'suspended')`, lowID, highID)
+	must(err)
+	_, err = pool.Exec(ctx, `UPDATE profiles SET username = CASE user_id WHEN $1 THEN 'low_user' ELSE 'high_user' END
+		WHERE user_id IN ($1,$2)`, lowID, highID)
+	must(err)
+	var orderingConversation string
+	must(pool.QueryRow(ctx, `INSERT INTO conversations(user_low,user_high,last_message_at) VALUES($1,$2,now()) RETURNING id`, lowID, highID).Scan(&orderingConversation))
+	_, err = pool.Exec(ctx, `INSERT INTO messages(conversation_id,sender_id,body) VALUES($1,$2,'hidden')`, orderingConversation, highID)
+	must(err)
+	if _, err = svc.Messages(ctx, lowID, orderingConversation, "", 20); err != ErrNotFound {
+		t.Fatalf("suspended peer messages with low viewer: %v", err)
+	}
+	if _, err = svc.SendMessage(ctx, lowID, orderingConversation, "should not send"); err != ErrNotFound {
+		t.Fatalf("suspended peer send with low viewer: %v", err)
+	}
+	if err = svc.MarkConversationRead(ctx, lowID, orderingConversation); err != ErrNotFound {
+		t.Fatalf("suspended peer read with low viewer: %v", err)
+	}
 }

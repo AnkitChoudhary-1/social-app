@@ -1,0 +1,9 @@
+# Copy this file to mobile/android/key.properties and keep the copy private.
+# Both key.properties and the keystore are ignored by git. Back up the keystore
+# and passwords securely: losing them prevents updates to an installed app.
+#
+# storeFile may be an absolute path, or a path relative to mobile/android/.
+storeFile=/absolute/path/to/social-app-release.p12
+storePassword=replace-with-keystore-password
+keyAlias=social-app-release
+keyPassword=replace-with-key-password

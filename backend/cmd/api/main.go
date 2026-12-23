@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -24,6 +25,12 @@ import (
 const (
 	accessLifetime  = 10 * time.Minute
 	refreshLifetime = 30 * 24 * time.Hour
+)
+
+// version and commit are injected into release builds with -ldflags.
+var (
+	version = "dev"
+	commit  = "unknown"
 )
 
 type server struct {
@@ -57,7 +64,7 @@ func main() {
 		pool, err := db.Open(ctx)
 		cancel()
 		if err != nil {
-			logger.Error("database unavailable", "error", err)
+			logger.Error("database unavailable")
 			os.Exit(1)
 		}
 		migrationDir := os.Getenv("MIGRATIONS_DIR")
@@ -68,7 +75,7 @@ func main() {
 		if err = db.Migrate(ctx, pool, migrationDir); err != nil {
 			cancel()
 			pool.Close()
-			logger.Error("migration failed", "error", err)
+			logger.Error("migration failed")
 			os.Exit(1)
 		}
 		cancel()
@@ -79,7 +86,7 @@ func main() {
 		mediaCancel()
 		if mediaErr != nil {
 			pool.Close()
-			logger.Error("media storage unavailable", "error", mediaErr)
+			logger.Error("media storage unavailable")
 			os.Exit(1)
 		}
 		if configured {
@@ -91,6 +98,7 @@ func main() {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
+	mux.HandleFunc("GET /version", s.versionInfo)
 	mux.HandleFunc("POST /v1/auth/signup", s.signup)
 	mux.HandleFunc("POST /v1/auth/login", s.login)
 	mux.HandleFunc("POST /v1/auth/refresh", s.refresh)
@@ -164,6 +172,10 @@ func (s *server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+func (s *server) versionInfo(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"name": "social-app-api", "version": version, "commit": commit})
+}
+
 func (s *server) signup(w http.ResponseWriter, r *http.Request) {
 	if s.auth == nil || !s.mailer.Ready() {
 		writeError(w, http.StatusServiceUnavailable, "authentication_not_configured")
@@ -175,8 +187,8 @@ func (s *server) signup(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
-	allowed, err := s.auth.Allow(ctx, rateBucket("signup-ip", s.clientIP(r)), 5, 15*time.Minute)
-	if err != nil || !allowed {
+	if !s.allowAuthBucket(ctx, "signup-ip", s.clientIP(r), 5, 15*time.Minute) ||
+		!s.allowAuthBucket(ctx, "signup-account", input.Email, 5, 15*time.Minute) {
 		writeError(w, http.StatusTooManyRequests, "try_again_later")
 		return
 	}
@@ -202,9 +214,8 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
-	ipAllowed, ipErr := s.auth.Allow(ctx, rateBucket("login-ip", s.clientIP(r)), 20, 15*time.Minute)
-	accountAllowed, accountErr := s.auth.Allow(ctx, rateBucket("login-account", input.Email), 10, 15*time.Minute)
-	if ipErr != nil || accountErr != nil || !ipAllowed || !accountAllowed {
+	if !s.allowAuthBucket(ctx, "login-ip", s.clientIP(r), 20, 15*time.Minute) ||
+		!s.allowAuthBucket(ctx, "login-account", input.Email, 10, 15*time.Minute) {
 		writeError(w, http.StatusTooManyRequests, "try_again_later")
 		return
 	}
@@ -232,6 +243,11 @@ func (s *server) refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
+	if !s.allowAuthBucket(ctx, "refresh-ip", s.clientIP(r), 600, 15*time.Minute) ||
+		!s.allowAuthBucket(ctx, "refresh-token", input.RefreshToken, 20, 15*time.Minute) {
+		writeError(w, http.StatusTooManyRequests, "try_again_later")
+		return
+	}
 	result, err := s.auth.Refresh(ctx, input.RefreshToken, r.UserAgent(), s.clientIP(r))
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "invalid_refresh_token")
@@ -252,6 +268,10 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
+	if !s.allowAuthBucket(ctx, "logout-ip", s.clientIP(r), 120, 15*time.Minute) {
+		writeError(w, http.StatusTooManyRequests, "try_again_later")
+		return
+	}
 	if err := s.auth.Logout(ctx, input.RefreshToken); err != nil {
 		writeError(w, 503, "temporarily_unavailable")
 		return
@@ -271,8 +291,8 @@ func (s *server) resetRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
-	allowed, err := s.auth.Allow(ctx, rateBucket("reset-ip", s.clientIP(r)), 5, 15*time.Minute)
-	if err != nil || !allowed {
+	if !s.allowAuthBucket(ctx, "reset-ip", s.clientIP(r), 5, 15*time.Minute) ||
+		!s.allowAuthBucket(ctx, "reset-account", input.Email, 3, 15*time.Minute) {
 		writeError(w, http.StatusTooManyRequests, "try_again_later")
 		return
 	}
@@ -301,6 +321,14 @@ func (s *server) resetComplete(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
+	if !s.allowAuthBucket(ctx, "reset-complete-ip", s.clientIP(r), 20, 15*time.Minute) {
+		writeError(w, http.StatusTooManyRequests, "try_again_later")
+		return
+	}
+	if raw.Token != "" && !s.allowAuthBucket(ctx, "reset-complete-token", raw.Token, 10, 15*time.Minute) {
+		writeError(w, http.StatusTooManyRequests, "try_again_later")
+		return
+	}
 	if err := s.auth.ResetPassword(ctx, raw.Token, raw.Password); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_or_expired_token")
 		return
@@ -318,6 +346,9 @@ func (s *server) sessions(w http.ResponseWriter, r *http.Request) {
 	userID, err := s.auth.UserForAccessToken(ctx, bearer(r))
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !s.allowBucket(w, r, "sessions-list", userID, 120, 15*time.Minute) {
 		return
 	}
 	items, err := s.auth.Sessions(ctx, userID)
@@ -340,6 +371,9 @@ func (s *server) revokeSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
+	if !s.allowBucket(w, r, "sessions-revoke", userID, 60, 15*time.Minute) {
+		return
+	}
 	if err = s.auth.RevokeSession(ctx, userID, r.PathValue("id")); err != nil {
 		writeError(w, http.StatusInternalServerError, "server_error")
 		return
@@ -357,6 +391,9 @@ func (s *server) logoutAll(w http.ResponseWriter, r *http.Request) {
 	userID, err := s.auth.UserForAccessToken(ctx, bearer(r))
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !s.allowBucket(w, r, "logout-all", userID, 30, 15*time.Minute) {
 		return
 	}
 	if err = s.auth.LogoutAll(ctx, userID); err != nil {
@@ -379,6 +416,14 @@ func (s *server) verifyEmail(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
+	if !s.allowAuthBucket(ctx, "verify-ip", s.clientIP(r), 20, 15*time.Minute) {
+		writeError(w, http.StatusTooManyRequests, "try_again_later")
+		return
+	}
+	if input.Token != "" && !s.allowAuthBucket(ctx, "verify-token", input.Token, 10, 15*time.Minute) {
+		writeError(w, http.StatusTooManyRequests, "try_again_later")
+		return
+	}
 	if err := s.auth.VerifyEmail(ctx, input.Token); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_or_expired_token")
 		return
@@ -420,7 +465,13 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, target any) bool {
 		writeError(w, http.StatusUnsupportedMediaType, "json_required")
 		return false
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(target); err != nil {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	if err := decoder.Decode(target); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return false
+	}
+	// Reject trailing JSON values instead of silently accepting the first one.
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		writeError(w, http.StatusBadRequest, "invalid_request")
 		return false
 	}
@@ -474,6 +525,11 @@ func rateBucket(kind, value string) string {
 	return kind + ":" + hex.EncodeToString(sum[:])
 }
 
+func (s *server) allowAuthBucket(ctx context.Context, kind, value string, maximum int, window time.Duration) bool {
+	allowed, err := s.auth.Allow(ctx, rateBucket(kind, value), maximum, window)
+	return err == nil && allowed
+}
+
 func hashPassword(password string, salt []byte) []byte {
 	return argon2.IDKey([]byte(password), salt, 3, 64*1024, 2, 32)
 }
@@ -504,13 +560,72 @@ func securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		next.ServeHTTP(w, r)
 	})
 }
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(body []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func newRequestID() string {
+	var raw [12]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(raw[:])
+}
+
+// requestLog records only non-sensitive request metadata. Route patterns are
+// used instead of raw paths so share tokens and other path secrets are never
+// written to logs, and query strings, headers, bodies, and user identifiers are
+// deliberately omitted.
 func requestLog(next http.Handler, logger *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		next.ServeHTTP(w, r)
-		logger.Info("request", "method", r.Method, "path", r.URL.Path, "duration_ms", time.Since(start).Milliseconds())
+		requestID := newRequestID()
+		if requestID != "" {
+			w.Header().Set("X-Request-Id", requestID)
+		}
+		writer := &statusWriter{ResponseWriter: w}
+		defer func() {
+			route := r.Pattern
+			if route == "" {
+				route = "unmatched"
+			}
+			status := writer.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			logger.Info("request",
+				"request_id", requestID,
+				"method", r.Method,
+				"route", route,
+				"status", status,
+				"duration_ms", time.Since(start).Milliseconds(),
+			)
+		}()
+		next.ServeHTTP(writer, r)
 	})
 }

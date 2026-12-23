@@ -333,7 +333,7 @@ RETURNING prev.avatar_key`, userID, key).Scan(&oldKey)
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if deleteErr := s.Media.Delete(cleanupCtx, oldKey); deleteErr != nil && s.Log != nil {
-			s.Log.Error("old avatar cleanup failed", "error", deleteErr)
+			s.Log.Error("old avatar cleanup failed")
 		}
 	}
 	return s.Me(ctx, userID)
@@ -357,7 +357,7 @@ RETURNING prev.avatar_key`, userID).Scan(&oldKey)
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if deleteErr := s.Media.Delete(cleanupCtx, oldKey); deleteErr != nil && s.Log != nil {
-			s.Log.Error("avatar cleanup failed", "error", deleteErr)
+			s.Log.Error("avatar cleanup failed")
 		}
 	}
 	return s.Me(ctx, userID)
@@ -719,7 +719,7 @@ JOIN profiles p ON p.user_id = i.user_id`, userID, caption, key, img.Width, img.
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if deleteErr := s.Media.Delete(cleanupCtx, key); deleteErr != nil && s.Log != nil {
-			s.Log.Error("post media cleanup failed", "error", deleteErr)
+			s.Log.Error("post media cleanup failed")
 		}
 		return Post{}, fmt.Errorf("insert post: %w", err)
 	}
@@ -929,7 +929,7 @@ func (s *Service) DeletePost(ctx context.Context, userID, postID string) error {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if deleteErr := s.Media.Delete(cleanupCtx, imageKey); deleteErr != nil && s.Log != nil {
-			s.Log.Error("deleted post media cleanup failed", "error", deleteErr)
+			s.Log.Error("deleted post media cleanup failed")
 		}
 	}
 	return nil
