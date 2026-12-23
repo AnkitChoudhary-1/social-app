@@ -1,4 +1,5 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import 'profile_screen.dart';
@@ -166,7 +167,7 @@ class _FollowListScreenState extends State<FollowListScreen> {
                                 ],
                               ),
                             ),
-                            const Icon(CupertinoIcons.chevron_right, size: 16),
+                            const Icon(LucideIcons.chevron_right, size: 16),
                           ],
                         ),
                       ),

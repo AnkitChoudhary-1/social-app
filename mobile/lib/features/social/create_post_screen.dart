@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
@@ -18,11 +19,13 @@ class CreatePostScreen extends StatefulWidget {
       required this.api,
       required this.onPosted,
       required this.onSessionExpired,
-      this.pickImage});
+      this.pickImage,
+      this.showCloseButton = false});
   final SocialApi api;
   final VoidCallback onPosted;
   final VoidCallback onSessionExpired;
   final PickImage? pickImage;
+  final bool showCloseButton;
 
   @override
   State<CreatePostScreen> createState() => _CreatePostScreenState();
@@ -111,8 +114,15 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
   Widget build(BuildContext context) {
     final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
     return CupertinoPageScaffold(
-      navigationBar: const CupertinoNavigationBar(
-        middle: Text('New post'),
+      navigationBar: CupertinoNavigationBar(
+        middle: const Text('New post'),
+        leading: widget.showCloseButton
+            ? CupertinoButton(
+                padding: EdgeInsets.zero,
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Icon(LucideIcons.x, size: 22),
+              )
+            : null,
       ),
       child: SafeArea(
         child: ListView(

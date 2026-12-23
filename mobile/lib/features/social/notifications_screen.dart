@@ -1,4 +1,5 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import 'post_detail_screen.dart';
@@ -254,7 +255,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Icon(CupertinoIcons.bell, size: 42),
+                      const Icon(LucideIcons.bell, size: 42),
                       const SizedBox(height: 12),
                       const Text('No activity yet',
                           style: TextStyle(

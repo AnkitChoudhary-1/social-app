@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import 'profile_screen.dart';
@@ -264,7 +265,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(CupertinoIcons.search, size: 42),
+              const Icon(LucideIcons.search, size: 42),
               const SizedBox(height: 12),
               const Text('Find people to follow',
                   style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),

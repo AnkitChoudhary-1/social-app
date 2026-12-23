@@ -1,4 +1,6 @@
+import 'dart:collection';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'auth_api.dart';
 
@@ -77,7 +79,7 @@ class PostItem {
   final String id, caption, imageUrl;
   final String authorUserId, authorUsername, authorDisplayName, authorAvatarUrl;
   final DateTime? createdAt;
-  final int likeCount, commentCount;
+  final int likeCount, commentCount, shareCount;
   final bool liked, bookmarked;
 
   const PostItem({
@@ -91,6 +93,7 @@ class PostItem {
     this.createdAt,
     this.likeCount = 0,
     this.commentCount = 0,
+    this.shareCount = 0,
     this.liked = false,
     this.bookmarked = false,
   });
@@ -108,6 +111,7 @@ class PostItem {
       createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
       likeCount: (json['like_count'] as num?)?.toInt() ?? 0,
       commentCount: (json['comment_count'] as num?)?.toInt() ?? 0,
+      shareCount: (json['share_count'] as num?)?.toInt() ?? 0,
       liked: json['liked'] == true,
       bookmarked: json['bookmarked'] == true,
     );
@@ -117,6 +121,7 @@ class PostItem {
     String? caption,
     int? likeCount,
     int? commentCount,
+    int? shareCount,
     bool? liked,
     bool? bookmarked,
   }) =>
@@ -131,8 +136,36 @@ class PostItem {
         createdAt: createdAt,
         likeCount: likeCount ?? this.likeCount,
         commentCount: commentCount ?? this.commentCount,
+        shareCount: shareCount ?? this.shareCount,
         liked: liked ?? this.liked,
         bookmarked: bookmarked ?? this.bookmarked,
+      );
+}
+
+class ShareResult {
+  final String shareUrl;
+  final int shareCount;
+  final bool isPrivate;
+  final DateTime? expiresAt;
+  final String conversationId;
+  final String messageId;
+
+  const ShareResult({
+    this.shareUrl = '',
+    this.shareCount = 0,
+    this.isPrivate = false,
+    this.expiresAt,
+    this.conversationId = '',
+    this.messageId = '',
+  });
+
+  factory ShareResult.fromJson(Map<String, dynamic> json) => ShareResult(
+        shareUrl: json['share_url'] as String? ?? '',
+        shareCount: (json['share_count'] as num?)?.toInt() ?? 0,
+        isPrivate: json['private'] == true,
+        expiresAt: DateTime.tryParse(json['expires_at'] as String? ?? ''),
+        conversationId: json['conversation_id'] as String? ?? '',
+        messageId: json['message_id'] as String? ?? '',
       );
 }
 
@@ -413,8 +446,49 @@ class MessagePage {
 }
 
 class SocialApi {
+  static const int _maxCachedImages = 48;
+  static const int _maxCachedImageBytes = 32 * 1024 * 1024;
+
   final AuthApi auth;
+  final LinkedHashMap<String, Uint8List> _imageCache =
+      LinkedHashMap<String, Uint8List>();
+  final Map<String, Future<Uint8List>> _imageInFlight = {};
+  int _cachedImageBytes = 0;
+
   SocialApi(this.auth);
+
+  Uint8List? cachedPostImage(String id) {
+    final existing = _imageCache.remove(id);
+    if (existing != null) {
+      // Move to most-recently-used position.
+      _imageCache[id] = existing;
+    }
+    return existing;
+  }
+
+  void evictPostImage(String id) {
+    final removed = _imageCache.remove(id);
+    if (removed != null) _cachedImageBytes -= removed.lengthInBytes;
+  }
+
+  void clearImageCache() {
+    _imageCache.clear();
+    _imageInFlight.clear();
+    _cachedImageBytes = 0;
+  }
+
+  void _storePostImage(String id, Uint8List bytes) {
+    evictPostImage(id);
+    if (bytes.lengthInBytes > _maxCachedImageBytes) return;
+    _imageCache[id] = bytes;
+    _cachedImageBytes += bytes.lengthInBytes;
+    while (_imageCache.length > _maxCachedImages ||
+        _cachedImageBytes > _maxCachedImageBytes) {
+      final oldestKey = _imageCache.keys.first;
+      final removed = _imageCache.remove(oldestKey);
+      if (removed != null) _cachedImageBytes -= removed.lengthInBytes;
+    }
+  }
 
   Future<UserProfile> me() async {
     final response = await auth.authorizedRequest('GET', '/v1/me');
@@ -486,6 +560,7 @@ class SocialApi {
     final response = await auth.authorizedRequest(
         'DELETE', '/v1/posts/${Uri.encodeComponent(id)}');
     _expect(response, 204);
+    evictPostImage(id);
   }
 
   Future<PostItem> post(String id) async {
@@ -499,10 +574,25 @@ class SocialApi {
     return PostItem.fromJson(_expect(response, 200));
   }
 
-  Future<List<int>> postImage(String id) async {
-    final response = await auth.authorizedRequest('GET', '/v1/posts/${Uri.encodeComponent(id)}/image');
-    if (response.statusCode != 200) throw SocialException(_errorMessage(response));
-    return response.bodyBytes;
+  Future<Uint8List> postImage(String id) {
+    final cached = cachedPostImage(id);
+    if (cached != null) return Future.value(cached);
+    final pending = _imageInFlight[id];
+    if (pending != null) return pending;
+    final future = () async {
+      final response = await auth.authorizedRequest(
+          'GET', '/v1/posts/${Uri.encodeComponent(id)}/image');
+      if (response.statusCode != 200) {
+        throw SocialException(_errorMessage(response));
+      }
+      final bytes = response.bodyBytes;
+      _storePostImage(id, bytes);
+      return bytes;
+    }();
+    _imageInFlight[id] = future;
+    return future.whenComplete(() {
+      if (identical(_imageInFlight[id], future)) _imageInFlight.remove(id);
+    });
   }
 
   Future<UserSearchPage> postLikes(String id, {String? cursor}) =>
@@ -688,6 +778,32 @@ class SocialApi {
   Future<void> unbookmarkPost(String id) async {
     final response = await auth.authorizedRequest(
         'DELETE', '/v1/posts/${Uri.encodeComponent(id)}/bookmark');
+    _expect(response, 204);
+  }
+
+  Future<ShareResult> sharePost(
+    String id, {
+    String channel = 'external',
+    String? recipientUsername,
+  }) async {
+    final body = <String, dynamic>{
+      'channel': channel,
+      if (recipientUsername != null && recipientUsername.trim().isNotEmpty)
+        'recipient_username': recipientUsername.trim(),
+    };
+    final response = await auth.authorizedRequest(
+      'POST',
+      '/v1/posts/${Uri.encodeComponent(id)}/share',
+      bodyBytes: utf8.encode(jsonEncode(body)),
+    );
+    return ShareResult.fromJson(_expect(response, 200));
+  }
+
+  Future<void> revokeShareLinks(String id) async {
+    final response = await auth.authorizedRequest(
+      'DELETE',
+      '/v1/posts/${Uri.encodeComponent(id)}/share-links',
+    );
     _expect(response, 204);
   }
 

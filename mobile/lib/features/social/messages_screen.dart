@@ -1,4 +1,5 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import 'chat_screen.dart';
@@ -10,10 +11,14 @@ class MessagesScreen extends StatefulWidget {
     super.key,
     required this.api,
     required this.onSessionExpired,
+    this.refreshSignal,
+    this.onUnreadChanged,
   });
 
   final SocialApi api;
   final VoidCallback onSessionExpired;
+  final Listenable? refreshSignal;
+  final ValueChanged<int>? onUnreadChanged;
 
   @override
   State<MessagesScreen> createState() => _MessagesScreenState();
@@ -32,15 +37,21 @@ class _MessagesScreenState extends State<MessagesScreen> {
   @override
   void initState() {
     super.initState();
+    widget.refreshSignal?.addListener(_onRefreshSignal);
     scroll.addListener(_onScroll);
     _load(clear: true);
   }
 
   @override
   void dispose() {
+    widget.refreshSignal?.removeListener(_onRefreshSignal);
     scroll.removeListener(_onScroll);
     scroll.dispose();
     super.dispose();
+  }
+
+  void _onRefreshSignal() {
+    if (mounted) _load(clear: true);
   }
 
   void _onScroll() {
@@ -72,6 +83,9 @@ class _MessagesScreenState extends State<MessagesScreen> {
         loading = false;
         loadFailed = false;
       });
+      final totalUnread =
+          page.conversations.fold<int>(0, (sum, c) => sum + c.unreadCount);
+      widget.onUnreadChanged?.call(totalUnread);
     } on SessionExpired {
       if (mounted) widget.onSessionExpired();
     } on AuthException catch (e) {
@@ -331,7 +345,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
             onPressed: startingChat ? null : _startNewMessage,
             child: startingChat
                 ? const CupertinoActivityIndicator()
-                : const Icon(CupertinoIcons.pencil),
+                : const Icon(LucideIcons.pencil, size: 22),
           ),
         ),
       ),
@@ -381,7 +395,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      const Icon(CupertinoIcons.chat_bubble, size: 42),
+                      const Icon(LucideIcons.message_circle, size: 42),
                       const SizedBox(height: 12),
                       const Text(
                         'No messages yet',

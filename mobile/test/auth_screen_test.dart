@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -137,7 +138,7 @@ void main() {
     expect(find.text('Your feed is empty'), findsOneWidget);
     expect(store.refresh, 'r');
 
-    await t.tap(find.byIcon(CupertinoIcons.person));
+    await t.tap(find.byIcon(LucideIcons.user));
     await t.pumpAndSettle();
     expect(find.text('@alice'), findsWidgets);
 
@@ -166,7 +167,7 @@ void main() {
     await start(t);
     expect(store.refresh, 'r');
     expect(find.text('Your feed is empty'), findsOneWidget);
-    await t.tap(find.byIcon(CupertinoIcons.person));
+    await t.tap(find.byIcon(LucideIcons.user));
     await t.pumpAndSettle();
     expect(find.text('@alice'), findsWidgets);
     await tap(t, 'Sign out');

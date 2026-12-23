@@ -73,6 +73,7 @@ type Post struct {
 	Author       Author    `json:"author"`
 	LikeCount    int64     `json:"like_count"`
 	CommentCount int64     `json:"comment_count"`
+	ShareCount   int64     `json:"share_count"`
 	Liked        bool      `json:"liked"`
 	Bookmarked   bool      `json:"bookmarked"`
 }
@@ -778,6 +779,7 @@ func (s *Service) listPosts(ctx context.Context, viewerID, rawCursor string, lim
 SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.display_name, pr.avatar_key,
   (SELECT count(*) FROM post_likes pl WHERE pl.post_id = p.id),
   (SELECT count(*) FROM comments c WHERE c.post_id = p.id),
+  (SELECT count(*) FROM post_shares ps WHERE ps.post_id = p.id),
   EXISTS (SELECT 1 FROM post_likes pl WHERE pl.post_id = p.id AND pl.user_id = $1),
   EXISTS (SELECT 1 FROM post_bookmarks bm WHERE bm.post_id = p.id AND bm.user_id = $1)
 FROM posts p
@@ -826,7 +828,7 @@ func scanPost(rows pgx.Rows) (Post, string, string, error) {
 	var imageKey, avatarKey string
 	err := rows.Scan(&post.ID, &post.Caption, &imageKey, &post.CreatedAt,
 		&post.Author.UserID, &post.Author.Username, &post.Author.DisplayName, &avatarKey,
-		&post.LikeCount, &post.CommentCount, &post.Liked, &post.Bookmarked)
+		&post.LikeCount, &post.CommentCount, &post.ShareCount, &post.Liked, &post.Bookmarked)
 	return post, imageKey, avatarKey, err
 }
 
@@ -853,6 +855,7 @@ func (s *Service) UserPosts(ctx context.Context, viewerID, username, rawCursor s
 SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.display_name, pr.avatar_key,
   (SELECT count(*) FROM post_likes pl WHERE pl.post_id = p.id),
   (SELECT count(*) FROM comments c WHERE c.post_id = p.id),
+  (SELECT count(*) FROM post_shares ps WHERE ps.post_id = p.id),
   EXISTS (SELECT 1 FROM post_likes pl WHERE pl.post_id = p.id AND pl.user_id = $5),
   EXISTS (SELECT 1 FROM post_bookmarks bm WHERE bm.post_id = p.id AND bm.user_id = $5)
 FROM posts p

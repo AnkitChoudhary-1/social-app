@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import 'time_format.dart';
@@ -462,7 +463,7 @@ class _ChatScreenState extends State<ChatScreen> {
                           : _send,
                       child: sending
                           ? const CupertinoActivityIndicator()
-                          : const Icon(CupertinoIcons.paperplane_fill),
+                          : const Icon(LucideIcons.send),
                     ),
                   ],
                 ),

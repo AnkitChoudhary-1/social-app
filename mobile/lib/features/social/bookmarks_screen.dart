@@ -143,6 +143,7 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
         child: loading && posts.isEmpty
             ? const Center(child: CupertinoActivityIndicator())
             : CustomScrollView(
+                scrollCacheExtent: const ScrollCacheExtent.pixels(900),
                 slivers: [
                   CupertinoSliverRefreshControl(onRefresh: _load),
                   if (notice.isNotEmpty)
@@ -182,16 +183,15 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
                           ),
                           onToggleLike: _toggleLike,
                           onToggleBookmark: _toggleBookmark,
-                          onOpenComments: (p) => Navigator.of(context).push(
-                            CupertinoPageRoute(
-                              builder: (_) => CommentsScreen(
-                                api: widget.api,
-                                post: p,
-                                onSessionExpired: widget.onSessionExpired,
-                                onCountChanged: (count) =>
-                                    _replacePost(p.copyWith(commentCount: count)),
-                              ),
-                            ),
+                          onShareCountChanged: (count) => _replacePost(
+                              posts[index].copyWith(shareCount: count)),
+                          onOpenComments: (p) => CommentsScreen.show(
+                            context,
+                            api: widget.api,
+                            post: p,
+                            onSessionExpired: widget.onSessionExpired,
+                            onCountChanged: (count) =>
+                                _replacePost(p.copyWith(commentCount: count)),
                           ),
                         ),
                         childCount: posts.length,

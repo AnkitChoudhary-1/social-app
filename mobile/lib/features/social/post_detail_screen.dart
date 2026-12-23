@@ -80,9 +80,20 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
         if (notice.isNotEmpty) Padding(padding: const EdgeInsets.all(16), child: Text(notice)),
         if (current == null) CupertinoButton(onPressed: busy ? null : _load, child: const Text('Retry'))
         else ...[
-          PostCard(api: widget.api, post: current,
-            onOpenProfile: (u) => Navigator.of(context).push(CupertinoPageRoute(builder: (_) => ProfileScreen(
-              api: widget.api, username: u, onSessionExpired: widget.onSessionExpired))),
+          PostCard(
+            api: widget.api,
+            post: current,
+            allowFullScreenImage: true,
+            onShareCountChanged: (count) {
+              if (mounted) {
+                setState(() => post = post?.copyWith(shareCount: count));
+              }
+            },
+            onOpenProfile: (u) => Navigator.of(context).push(CupertinoPageRoute(
+                builder: (_) => ProfileScreen(
+                    api: widget.api,
+                    username: u,
+                    onSessionExpired: widget.onSessionExpired))),
             onToggleLike: (_) => _run(() async {
               if (current.liked) {await widget.api.unlikePost(current.id);} else {await widget.api.likePost(current.id);}
               final updated = await widget.api.post(current.id); if (mounted) setState(() => post = updated);
@@ -92,8 +103,12 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
               final updated = await widget.api.post(current.id); if (mounted) setState(() => post = updated);
             }),
             onOpenComments: (_) async {
-              await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => CommentsScreen(
-                api: widget.api, post: current, onSessionExpired: widget.onSessionExpired)));
+              await CommentsScreen.show(
+                context,
+                api: widget.api,
+                post: current,
+                onSessionExpired: widget.onSessionExpired,
+              );
               if (mounted) _load();
             },
           ),

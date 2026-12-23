@@ -42,6 +42,7 @@ func (s *Service) Post(ctx context.Context, viewerID, postID string) (Post, erro
  SELECT p.id,p.caption,p.image_key,p.created_at,p.user_id,pr.username,pr.display_name,pr.avatar_key,
  (SELECT count(*) FROM post_likes l WHERE l.post_id=p.id),
  (SELECT count(*) FROM comments c WHERE c.post_id=p.id),
+ (SELECT count(*) FROM post_shares ps WHERE ps.post_id=p.id),
  EXISTS(SELECT 1 FROM post_likes l WHERE l.post_id=p.id AND l.user_id=$1),
  EXISTS(SELECT 1 FROM post_bookmarks b WHERE b.post_id=p.id AND b.user_id=$1)
  FROM posts p JOIN profiles pr ON pr.user_id=p.user_id

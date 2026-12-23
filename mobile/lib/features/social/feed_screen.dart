@@ -1,8 +1,9 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import 'comments_screen.dart';
-import 'messages_screen.dart';
+import 'create_post_screen.dart';
 import 'post_card.dart';
 import 'post_detail_screen.dart';
 import 'profile_screen.dart';
@@ -13,13 +14,13 @@ class FeedScreen extends StatefulWidget {
       required this.api,
       required this.onSessionExpired,
       this.refreshSignal,
-      this.messagesRefreshSignal,
-      this.onOpenDiscover});
+      this.onOpenDiscover,
+      this.onOpenCreate});
   final SocialApi api;
   final VoidCallback onSessionExpired;
   final Listenable? refreshSignal;
-  final Listenable? messagesRefreshSignal;
   final VoidCallback? onOpenDiscover;
+  final VoidCallback? onOpenCreate;
 
   @override
   State<FeedScreen> createState() => _FeedScreenState();
@@ -34,23 +35,19 @@ class _FeedScreenState extends State<FeedScreen> {
   List<PostItem> posts = [];
   String? nextCursor;
   bool loading = true, loadingMore = false;
-  int unreadMessages = 0;
   String notice = '';
 
   @override
   void initState() {
     super.initState();
     widget.refreshSignal?.addListener(_onRefreshSignal);
-    widget.messagesRefreshSignal?.addListener(_onMessagesRefreshSignal);
     scroll.addListener(_onScroll);
     _load(clear: true);
-    _refreshMessageBadge();
   }
 
   @override
   void dispose() {
     widget.refreshSignal?.removeListener(_onRefreshSignal);
-    widget.messagesRefreshSignal?.removeListener(_onMessagesRefreshSignal);
     scroll.removeListener(_onScroll);
     scroll.dispose();
     super.dispose();
@@ -60,30 +57,25 @@ class _FeedScreenState extends State<FeedScreen> {
     if (mounted) _load(clear: true);
   }
 
-  void _onMessagesRefreshSignal() {
-    if (mounted) _refreshMessageBadge();
-  }
-
-  Future<void> _refreshMessageBadge() async {
-    try {
-      final count = await widget.api.unreadMessages();
-      if (mounted) setState(() => unreadMessages = count);
-    } on SessionExpired {
-      if (mounted) widget.onSessionExpired();
-    } catch (_) {
-      // The badge is best-effort; Messages loads its own list.
+  Future<void> _openCreate() async {
+    if (widget.onOpenCreate != null) {
+      widget.onOpenCreate!();
+      return;
     }
-  }
-
-  Future<void> _openMessages() async {
-    FocusManager.instance.primaryFocus?.unfocus();
-    await Navigator.of(context).push(CupertinoPageRoute(
-      builder: (_) => MessagesScreen(
-        api: widget.api,
-        onSessionExpired: widget.onSessionExpired,
+    await Navigator.of(context, rootNavigator: true).push(
+      CupertinoPageRoute(
+        fullscreenDialog: true,
+        builder: (ctx) => CreatePostScreen(
+          api: widget.api,
+          showCloseButton: true,
+          onPosted: () {
+            Navigator.of(ctx).pop();
+            _load(clear: true);
+          },
+          onSessionExpired: widget.onSessionExpired,
+        ),
       ),
-    ));
-    if (mounted) _refreshMessageBadge();
+    );
   }
 
   void _onScroll() {
@@ -269,59 +261,28 @@ class _FeedScreenState extends State<FeedScreen> {
   }
 
   Future<void> _openComments(PostItem post) async {
-    await Navigator.of(context).push(CupertinoPageRoute(
-        builder: (_) => CommentsScreen(
-              api: widget.api,
-              post: post,
-              onSessionExpired: widget.onSessionExpired,
-              onCountChanged: (count) {
-                final current = posts.where((item) => item.id == post.id);
-                if (current.isEmpty) return;
-                _replacePost(current.first.copyWith(commentCount: count));
-              },
-            )));
+    await CommentsScreen.show(
+      context,
+      api: widget.api,
+      post: post,
+      onSessionExpired: widget.onSessionExpired,
+      onCountChanged: (count) {
+        final current = posts.where((item) => item.id == post.id);
+        if (current.isEmpty) return;
+        _replacePost(current.first.copyWith(commentCount: count));
+      },
+    );
   }
 
-  Widget _messagesButton(BuildContext context) {
+  Widget _createButton(BuildContext context) {
     return Semantics(
       button: true,
-      label: unreadMessages > 0
-          ? 'Messages, $unreadMessages unread'
-          : 'Messages',
+      label: 'New post',
       child: CupertinoButton(
-        key: const ValueKey('open-messages'),
+        key: const ValueKey('open-create'),
         padding: const EdgeInsets.all(4),
-        onPressed: _openMessages,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            const Icon(CupertinoIcons.chat_bubble, size: 24),
-            if (unreadMessages > 0)
-              Positioned(
-                right: -6,
-                top: -4,
-                child: Container(
-                  key: const ValueKey('messages-badge'),
-                  constraints:
-                      const BoxConstraints(minWidth: 15, minHeight: 15),
-                  padding: const EdgeInsets.symmetric(horizontal: 3),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: CupertinoColors.systemRed.resolveFrom(context),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    unreadMessages > 99 ? '99+' : '$unreadMessages',
-                    style: const TextStyle(
-                      color: CupertinoColors.white,
-                      fontSize: 9,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
+        onPressed: _openCreate,
+        child: const Icon(LucideIcons.square_plus, size: 24),
       ),
     );
   }
@@ -336,9 +297,7 @@ class _FeedScreenState extends State<FeedScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(
-              following
-                  ? CupertinoIcons.person_2
-                  : CupertinoIcons.photo_on_rectangle,
+              following ? LucideIcons.users : LucideIcons.images,
               size: 44,
               color: muted,
             ),
@@ -351,7 +310,7 @@ class _FeedScreenState extends State<FeedScreen> {
             Text(
               following
                   ? 'Follow people from Discover to see their photos here, or switch to Explore.'
-                  : 'No posts yet. Share the first photo from the Create tab.',
+                  : 'No posts yet. Tap + at the top right to share the first photo.',
               textAlign: TextAlign.center,
               style: TextStyle(color: muted, fontSize: 14, height: 1.35),
             ),
@@ -380,10 +339,11 @@ class _FeedScreenState extends State<FeedScreen> {
     return CupertinoPageScaffold(
       child: CustomScrollView(
         controller: scroll,
+        scrollCacheExtent: const ScrollCacheExtent.pixels(900),
         slivers: [
           CupertinoSliverNavigationBar(
             largeTitle: const Text('Feed'),
-            trailing: _messagesButton(context),
+            trailing: _createButton(context),
           ),
           CupertinoSliverRefreshControl(
             onRefresh: () => _load(clear: true),
@@ -457,6 +417,8 @@ class _FeedScreenState extends State<FeedScreen> {
                   onOpenProfile: _openProfile,
                   onToggleLike: _toggleLike,
                   onToggleBookmark: _toggleBookmark,
+                  onShareCountChanged: (count) =>
+                      _replacePost(posts[index].copyWith(shareCount: count)),
                   onOpenComments: _openComments,
                 ),
                 childCount: posts.length,

@@ -1,4 +1,5 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import 'time_format.dart';
@@ -11,12 +12,33 @@ class CommentsScreen extends StatefulWidget {
     required this.post,
     required this.onSessionExpired,
     this.onCountChanged,
+    this.sheetScrollController,
   });
 
   final SocialApi api;
   final PostItem post;
   final VoidCallback onSessionExpired;
   final ValueChanged<int>? onCountChanged;
+  final ScrollController? sheetScrollController;
+
+  static Future<void> show(
+    BuildContext context, {
+    required SocialApi api,
+    required PostItem post,
+    required VoidCallback onSessionExpired,
+    ValueChanged<int>? onCountChanged,
+  }) {
+    return showCupertinoSheet<void>(
+      context: context,
+      scrollableBuilder: (_, controller) => CommentsScreen(
+        api: api,
+        post: post,
+        onSessionExpired: onSessionExpired,
+        onCountChanged: onCountChanged,
+        sheetScrollController: controller,
+      ),
+    );
+  }
 
   @override
   State<CommentsScreen> createState() => _CommentsScreenState();
@@ -24,7 +46,8 @@ class CommentsScreen extends StatefulWidget {
 
 class _CommentsScreenState extends State<CommentsScreen> {
   final compose = TextEditingController();
-  final scroll = ScrollController();
+  late final ScrollController scroll =
+      widget.sheetScrollController ?? ScrollController();
   List<CommentItem> comments = [];
   String? nextCursor;
   bool loading = true, loadingMore = false, sending = false;
@@ -41,7 +64,7 @@ class _CommentsScreenState extends State<CommentsScreen> {
   @override
   void dispose() {
     compose.dispose();
-    scroll.dispose();
+    if (widget.sheetScrollController == null) scroll.dispose();
     super.dispose();
   }
 
@@ -203,8 +226,22 @@ class _CommentsScreenState extends State<CommentsScreen> {
   Widget build(BuildContext context) {
     final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
     return CupertinoPageScaffold(
-      navigationBar: const CupertinoNavigationBar(
-        middle: Text('Comments'),
+      navigationBar: CupertinoNavigationBar(
+        middle: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 36,
+              height: 4,
+              margin: const EdgeInsets.only(bottom: 4),
+              decoration: BoxDecoration(
+                color: CupertinoColors.systemGrey3.resolveFrom(context),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const Text('Comments'),
+          ],
+        ),
       ),
       child: SafeArea(
         child: Padding(
@@ -287,7 +324,7 @@ class _CommentsScreenState extends State<CommentsScreen> {
                                         onTap: () => _delete(comment),
                                         child: Padding(
                                           padding: const EdgeInsets.all(8),
-                                          child: Icon(CupertinoIcons.trash,
+                                          child: Icon(LucideIcons.trash,
                                               size: 18, color: muted),
                                         ),
                                       )
@@ -332,7 +369,7 @@ class _CommentsScreenState extends State<CommentsScreen> {
                       onPressed: sending ? null : _send,
                       child: sending
                           ? const CupertinoActivityIndicator()
-                          : const Icon(CupertinoIcons.paperplane_fill),
+                          : const Icon(LucideIcons.send),
                     ),
                   ],
                 ),

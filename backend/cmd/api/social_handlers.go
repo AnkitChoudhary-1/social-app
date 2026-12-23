@@ -56,6 +56,8 @@ func (s *server) writeSocialError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "cannot_message_self")
 	case errors.Is(err, social.ErrInvalidReport):
 		writeError(w, http.StatusBadRequest, "invalid_report")
+	case errors.Is(err, social.ErrInvalidShareChannel):
+		writeError(w, http.StatusBadRequest, "invalid_share_channel")
 	case errors.Is(err, social.ErrMediaNotConfigured):
 		writeError(w, http.StatusServiceUnavailable, "media_not_configured")
 	case errors.Is(err, social.ErrInvalidCursor):

@@ -1,10 +1,12 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import '../auth/auth_screen.dart';
 import 'create_post_screen.dart';
 import 'discover_screen.dart';
 import 'feed_screen.dart';
+import 'messages_screen.dart';
 import 'notifications_screen.dart';
 import 'profile_screen.dart';
 
@@ -22,6 +24,7 @@ class _HomeShellState extends State<HomeShell> {
   final feedVersion = ValueNotifier<int>(0);
   final profileVersion = ValueNotifier<int>(0);
   final unreadNotifications = ValueNotifier<int>(0);
+  final unreadMessages = ValueNotifier<int>(0);
   final messagesVersion = ValueNotifier<int>(0);
 
   @override
@@ -29,6 +32,7 @@ class _HomeShellState extends State<HomeShell> {
     super.initState();
     tabs.addListener(_onTabChanged);
     _refreshUnread();
+    _refreshUnreadMessages();
   }
 
   @override
@@ -38,13 +42,15 @@ class _HomeShellState extends State<HomeShell> {
     feedVersion.dispose();
     profileVersion.dispose();
     unreadNotifications.dispose();
+    unreadMessages.dispose();
     messagesVersion.dispose();
     super.dispose();
   }
 
   void _onTabChanged() {
-    if (tabs.index != 4) _refreshUnread();
-    if (tabs.index == 0) messagesVersion.value++;
+    if (tabs.index != 3) _refreshUnread();
+    if (tabs.index != 2) _refreshUnreadMessages();
+    if (tabs.index == 2) messagesVersion.value++;
   }
 
   Future<void> _refreshUnread() async {
@@ -52,11 +58,21 @@ class _HomeShellState extends State<HomeShell> {
       final count = await social.unreadNotifications();
       if (mounted) unreadNotifications.value = count;
     } catch (_) {
-      // The badge is best-effort; the Activity tab loads its own count.
+      // Best-effort badge.
+    }
+  }
+
+  Future<void> _refreshUnreadMessages() async {
+    try {
+      final count = await social.unreadMessages();
+      if (mounted) unreadMessages.value = count;
+    } catch (_) {
+      // Best-effort badge.
     }
   }
 
   void _leaveToAuth() {
+    social.clearImageCache();
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
       CupertinoPageRoute(builder: (_) => AuthScreen(api: widget.api)),
@@ -70,22 +86,45 @@ class _HomeShellState extends State<HomeShell> {
     tabs.index = 0;
   }
 
-  Widget _activityIcon(IconData icon, String label) {
+  Future<void> _openCreatePost() async {
+    await Navigator.of(context, rootNavigator: true).push(
+      CupertinoPageRoute(
+        fullscreenDialog: true,
+        builder: (ctx) => CreatePostScreen(
+          api: social,
+          showCloseButton: true,
+          onPosted: () {
+            Navigator.of(ctx).pop();
+            _onPosted();
+          },
+          onSessionExpired: _leaveToAuth,
+        ),
+      ),
+    );
+  }
+
+  Widget _badgedIcon(
+    IconData icon,
+    String label,
+    ValueNotifier<int> counter,
+    Key badgeKey,
+  ) {
     return Semantics(
       label: label,
       child: ValueListenableBuilder<int>(
-        valueListenable: unreadNotifications,
+        valueListenable: counter,
         builder: (context, count, child) => Stack(
           clipBehavior: Clip.none,
           children: [
             child!,
             if (count > 0)
               Positioned(
-                right: -5,
-                top: -2,
+                right: -6,
+                top: -3,
                 child: Container(
-                  key: const ValueKey('activity-badge'),
-                  constraints: const BoxConstraints(minWidth: 14, minHeight: 14),
+                  key: badgeKey,
+                  constraints:
+                      const BoxConstraints(minWidth: 14, minHeight: 14),
                   padding: const EdgeInsets.symmetric(horizontal: 3),
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
@@ -114,16 +153,19 @@ class _HomeShellState extends State<HomeShell> {
       controller: tabs,
       tabBar: CupertinoTabBar(items: [
         const BottomNavigationBarItem(
-            icon: Icon(CupertinoIcons.home), label: 'Feed'),
+            icon: Icon(LucideIcons.house), label: 'Feed'),
         const BottomNavigationBarItem(
-            icon: Icon(CupertinoIcons.search), label: 'Discover'),
-        const BottomNavigationBarItem(
-            icon: Icon(CupertinoIcons.add_circled), label: 'Create'),
+            icon: Icon(LucideIcons.search), label: 'Discover'),
         BottomNavigationBarItem(
-            icon: _activityIcon(CupertinoIcons.bell, 'Activity'),
+            icon: _badgedIcon(LucideIcons.message_circle, 'Messages',
+                unreadMessages, const ValueKey('messages-badge')),
+            label: 'Messages'),
+        BottomNavigationBarItem(
+            icon: _badgedIcon(LucideIcons.bell, 'Activity',
+                unreadNotifications, const ValueKey('activity-badge')),
             label: 'Activity'),
         const BottomNavigationBarItem(
-            icon: Icon(CupertinoIcons.person), label: 'Profile'),
+            icon: Icon(LucideIcons.user), label: 'Profile'),
       ]),
       tabBuilder: (context, index) {
         switch (index) {
@@ -132,8 +174,8 @@ class _HomeShellState extends State<HomeShell> {
               api: social,
               onSessionExpired: _leaveToAuth,
               refreshSignal: feedVersion,
-              messagesRefreshSignal: messagesVersion,
               onOpenDiscover: () => tabs.index = 1,
+              onOpenCreate: _openCreatePost,
             );
           case 1:
             return DiscoverScreen(
@@ -145,10 +187,11 @@ class _HomeShellState extends State<HomeShell> {
               },
             );
           case 2:
-            return CreatePostScreen(
+            return MessagesScreen(
               api: social,
-              onPosted: _onPosted,
               onSessionExpired: _leaveToAuth,
+              refreshSignal: messagesVersion,
+              onUnreadChanged: (count) => unreadMessages.value = count,
             );
           case 3:
             return NotificationsScreen(

@@ -12,6 +12,8 @@ import 'package:social_app/features/social/comments_screen.dart';
 import 'package:social_app/features/social/create_post_screen.dart';
 import 'package:social_app/features/social/discover_screen.dart';
 import 'package:social_app/features/social/feed_screen.dart';
+import 'package:social_app/features/social/home_shell.dart';
+import 'package:social_app/features/social/image_viewer_screen.dart';
 import 'package:social_app/features/social/messages_screen.dart';
 import 'package:social_app/features/social/notifications_screen.dart';
 import 'package:social_app/features/social/people_screen.dart';
@@ -1492,9 +1494,10 @@ void main() {
     ));
 
     await t.pumpWidget(CupertinoApp(
-      home: FeedScreen(api: api, onSessionExpired: () {}),
+      home: HomeShell(api: api.auth),
     ));
     await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('open-create')), findsOneWidget);
     expect(find.byKey(const ValueKey('messages-badge')), findsOneWidget);
     expect(
       find.descendant(
@@ -1504,11 +1507,226 @@ void main() {
       findsOneWidget,
     );
 
-    await t.tap(find.byKey(const ValueKey('open-messages')));
+    await t.tap(find.text('Messages'));
     await t.pumpAndSettle();
     expect(find.byType(MessagesScreen), findsOneWidget);
-    expect(find.text('Messages'), findsOneWidget);
     expect(find.text('Bob'), findsOneWidget);
+
+    await t.tap(find.text('Feed'));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('open-create')));
+    await t.pumpAndSettle();
+    expect(find.byType(CreatePostScreen), findsOneWidget);
+  });
+
+  test('post image cache deduplicates fetches and clears on logout', () async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    var imageHits = 0;
+    final png = Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10]);
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        if (r.url.path == '/v1/posts/p1/image') {
+          imageHits++;
+          return http.Response.bytes(png, 200);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+
+    final results = await Future.wait([
+      api.postImage('p1'),
+      api.postImage('p1'),
+    ]);
+    expect(results[0], png);
+    expect(results[1], png);
+    expect(imageHits, 1);
+    expect(api.cachedPostImage('p1'), png);
+
+    // Subsequent read comes from memory cache with zero network hit.
+    await api.postImage('p1');
+    expect(imageHits, 1);
+
+    api.clearImageCache();
+    expect(api.cachedPostImage('p1'), isNull);
+    await api.postImage('p1');
+    expect(imageHits, 2);
+  });
+
+  testWidgets('double tap likes post and image viewer supports zoom',
+      (t) async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    var liked = false;
+    final likeRequests = <String>[];
+    final pngBytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    );
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        if (r.url.path == '/v1/posts/p1') {
+          return http.Response(
+            jsonEncode({
+              'id': 'p1',
+              'caption': 'sunset',
+              'image_url': '/v1/posts/p1/image',
+              'created_at': '2026-12-22T10:00:00Z',
+              'author': {
+                'user_id': 'alice',
+                'username': 'alice_1',
+                'display_name': 'Alice',
+                'avatar_url': '',
+              },
+              'like_count': liked ? 1 : 0,
+              'comment_count': 0,
+              'liked': liked,
+              'bookmarked': false,
+            }),
+            200,
+          );
+        }
+        if (r.url.path == '/v1/me') {
+          return http.Response(
+            jsonEncode({
+              'user_id': 'me',
+              'username': 'me_user',
+              'display_name': 'Me',
+              'bio': '',
+              'follower_count': 0,
+              'following_count': 0,
+              'post_count': 0,
+              'is_following': false,
+              'is_me': true,
+            }),
+            200,
+          );
+        }
+        if (r.url.path == '/v1/posts/p1/image') {
+          return http.Response.bytes(pngBytes, 200);
+        }
+        if (r.url.path == '/v1/posts/p1/like' && r.method == 'POST') {
+          liked = true;
+          likeRequests.add('POST');
+          return http.Response('', 204);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+
+    await t.pumpWidget(CupertinoApp(
+      home: PostDetailScreen(
+        api: api,
+        postId: 'p1',
+        onSessionExpired: () {},
+      ),
+    ));
+    await t.pumpAndSettle();
+
+    // Double-tap likes the post and runs the flying heart animation.
+    final imageFinder = find.byKey(const ValueKey('open-post-p1'));
+    await t.tap(imageFinder);
+    await t.pump(const Duration(milliseconds: 50));
+    await t.tap(imageFinder);
+    await t.pumpAndSettle(const Duration(milliseconds: 800));
+    expect(likeRequests, ['POST']);
+    expect(find.text('1'), findsOneWidget);
+
+    // Single tap in PostDetailScreen opens full-screen pinch-to-zoom viewer.
+    await t.tap(imageFinder);
+    await t.pump(const Duration(milliseconds: 400));
+    await t.pumpAndSettle();
+    expect(find.byType(ImageViewerScreen), findsOneWidget);
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('close-image-viewer')));
+    await t.pumpAndSettle();
+    expect(find.byType(ImageViewerScreen), findsNothing);
+  });
+
+  testWidgets('share post sends via backend and updates share count',
+      (t) async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    Map<String, dynamic>? shareBody;
+    final pngBytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    );
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        if (r.url.path == '/v1/feed') {
+          return http.Response(
+            jsonEncode({
+              'posts': [
+                {
+                  'id': 'p1',
+                  'caption': 'sunset',
+                  'image_url': '/v1/posts/p1/image',
+                  'created_at': '2026-12-22T10:00:00Z',
+                  'author': {
+                    'user_id': 'alice',
+                    'username': 'alice_1',
+                    'display_name': 'Alice',
+                  },
+                  'like_count': 0,
+                  'comment_count': 0,
+                  'share_count': 1,
+                  'liked': false,
+                  'bookmarked': false,
+                }
+              ],
+            }),
+            200,
+          );
+        }
+        if (r.url.path == '/v1/posts/p1/image') {
+          return http.Response.bytes(pngBytes, 200);
+        }
+        if (r.url.path == '/v1/posts/p1/share' && r.method == 'POST') {
+          shareBody = jsonDecode(r.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'share_url': 'https://example.test/p/tok123',
+              'share_count': 2,
+              'private': false,
+              'conversation_id': 'c1',
+              'message_id': 'm1',
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+
+    await t.pumpWidget(CupertinoApp(
+      home: FeedScreen(api: api, onSessionExpired: () {}),
+    ));
+    await t.pumpAndSettle();
+    expect(find.text('1'), findsOneWidget);
+
+    await t.ensureVisible(find.byKey(const ValueKey('share-p1')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('share-p1')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Send in Messages'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const ValueKey('share-recipient-input')), 'bob_1');
+    await t.tap(find.text('Send'));
+    await t.pumpAndSettle();
+
+    expect(shareBody, {'channel': 'message', 'recipient_username': 'bob_1'});
+    expect(find.text('Shared this post with @bob_1.'), findsOneWidget);
+    await t.tap(find.text('OK'));
+    await t.pumpAndSettle();
+    expect(find.text('2'), findsOneWidget);
   });
 
   testWidgets('profile message button starts a conversation', (t) async {
