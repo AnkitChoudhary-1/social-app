@@ -2,6 +2,8 @@
 
 Flutter Cupertino client and Go/PostgreSQL backend for an Instagram-style social app.
 
+> Built using GPT 6.3 Astra.
+
 Open source under the [MIT License](LICENSE). Security reporting is described in
 [SECURITY.md](SECURITY.md), data practices in [PRIVACY.md](PRIVACY.md), the
 technical threat model in [docs/security.md](docs/security.md), and release
