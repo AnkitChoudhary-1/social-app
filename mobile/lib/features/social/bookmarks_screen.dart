@@ -180,6 +180,13 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
                           onToggleBookmark: _toggleBookmark,
                           onShareCountChanged: (count) => _replacePost(
                               posts[index].copyWith(shareCount: count)),
+                          onPostChanged: _replacePost,
+                          onPostDeleted: (deleted) {
+                            if (!mounted) return;
+                            setState(() => posts = posts
+                                .where((item) => item.id != deleted.id)
+                                .toList());
+                          },
                           onOpenComments: (p) => CommentsScreen.show(
                             context,
                             api: widget.api,

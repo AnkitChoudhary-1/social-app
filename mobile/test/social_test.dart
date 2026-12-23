@@ -410,6 +410,7 @@ void main() {
             'user_id': 'me',
             'username': 'me_user',
             'display_name': 'Me',
+            'is_me': true,
           },
           'like_count': 1,
           'comment_count': 0,
@@ -479,8 +480,11 @@ void main() {
         calls.lastWhere((r) => r.url.path == '/v1/posts/p1/image');
     expect(imageRequest.headers['Authorization'], 'Bearer a');
 
-    await t.ensureVisible(find.text('Edit caption'));
-    await t.tap(find.text('Edit caption'));
+    expect(calls.any((r) => r.url.path == '/v1/me'), isFalse);
+
+    await t.tap(find.byKey(const ValueKey('post-menu-p1')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('post-action-edit')));
     await t.pumpAndSettle();
     await t.enterText(
         find.byKey(const ValueKey('edit-caption')), 'new caption');

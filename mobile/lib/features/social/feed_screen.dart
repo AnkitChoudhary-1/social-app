@@ -472,6 +472,12 @@ class _FeedScreenState extends State<FeedScreen> {
                   onToggleFollow: _toggleFollowAuthor,
                   onShareCountChanged: (count) =>
                       _replacePost(posts[index].copyWith(shareCount: count)),
+                  onPostChanged: _replacePost,
+                  onPostDeleted: (deleted) {
+                    if (!mounted) return;
+                    setState(() => posts =
+                        posts.where((item) => item.id != deleted.id).toList());
+                  },
                   onOpenComments: _openComments,
                   onSessionExpired: widget.onSessionExpired,
                 ),

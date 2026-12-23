@@ -4,6 +4,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../core/social_api.dart';
 import 'image_viewer_screen.dart';
 import 'people_screen.dart';
+import 'post_action_sheet.dart';
 import 'post_image.dart';
 import 'share_sheet.dart';
 import 'time_format.dart';
@@ -19,6 +20,8 @@ class PostCard extends StatefulWidget {
     this.onToggleBookmark,
     this.onToggleFollow,
     this.onShareCountChanged,
+    this.onPostChanged,
+    this.onPostDeleted,
     required this.onOpenComments,
     required this.onSessionExpired,
     this.onOpenPost,
@@ -33,6 +36,8 @@ class PostCard extends StatefulWidget {
   final ValueChanged<PostItem>? onToggleBookmark;
   final ValueChanged<PostItem>? onToggleFollow;
   final ValueChanged<int>? onShareCountChanged;
+  final ValueChanged<PostItem>? onPostChanged;
+  final ValueChanged<PostItem>? onPostDeleted;
   final ValueChanged<PostItem> onOpenComments;
   final VoidCallback onSessionExpired;
   final bool allowFullScreenImage;
@@ -119,6 +124,18 @@ class _PostCardState extends State<PostCard>
       ),
     );
     overlay.insert(entry);
+  }
+
+  void _openPostMenu() {
+    showPostActionSheet(
+      context,
+      api: widget.api,
+      post: widget.post,
+      onSessionExpired: widget.onSessionExpired,
+      onPostChanged: widget.onPostChanged,
+      onPostDeleted: widget.onPostDeleted,
+      onShareCountChanged: widget.onShareCountChanged,
+    );
   }
 
   void _openShareSheet() {
@@ -277,6 +294,18 @@ class _PostCardState extends State<PostCard>
                 Text(
                   relativeTime(post.createdAt),
                   style: TextStyle(fontSize: 12, color: muted),
+                ),
+                const SizedBox(width: 2),
+                Semantics(
+                  button: true,
+                  label: 'Post options',
+                  child: CupertinoButton(
+                    key: ValueKey('post-menu-${post.id}'),
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(38, 38),
+                    onPressed: _openPostMenu,
+                    child: Icon(LucideIcons.ellipsis, size: 19, color: muted),
+                  ),
                 ),
               ],
             ),
