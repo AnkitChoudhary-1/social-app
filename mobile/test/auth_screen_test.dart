@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:social_app/core/auth_api.dart';
 import 'package:social_app/core/session_store.dart';
 import 'package:social_app/features/auth/auth_screen.dart';
+import 'package:social_app/features/auth/zino_logo.dart';
 
 class MemoryStore implements SessionStore {
   String? access, refresh;
@@ -176,5 +177,31 @@ void main() {
     expect(store.refresh, isNull);
     expect(store.access, isNull);
     expect(find.text('Welcome back'), findsOneWidget);
+  });
+
+  testWidgets('interactive ZinoLogo tracks privacy, show toggle, and tap',
+      (t) async {
+    await start(t);
+    ZinoLogo logo() => t.widget<ZinoLogo>(find.byKey(const ValueKey('zino-logo')));
+
+    expect(logo().state, ZinoLogoState.idle);
+
+    await t.tap(find.byKey(const ValueKey('password')));
+    await t.pumpAndSettle();
+    expect(logo().state, ZinoLogoState.privacy);
+
+    await tap(t, 'Show');
+    expect(logo().state, ZinoLogoState.idle);
+
+    await tap(t, 'Hide');
+    expect(logo().state, ZinoLogoState.privacy);
+
+    await t.tap(find.byKey(const ValueKey('zino-logo')));
+    await t.pump(const Duration(milliseconds: 50));
+    await t.pumpAndSettle();
+
+    await t.tap(find.byKey(const ValueKey('email')));
+    await t.pumpAndSettle();
+    expect(logo().state, ZinoLogoState.idle);
   });
 }
