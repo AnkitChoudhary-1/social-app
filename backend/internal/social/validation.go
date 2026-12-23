@@ -132,38 +132,57 @@ func ValidateImage(data []byte) (extension, contentType string, err error) {
 	return extension, contentType, err
 }
 
+// SanitizedImage holds the validated, metadata-stripped image bytes and its
+// decoded pixel dimensions.
+type SanitizedImage struct {
+	Extension   string
+	ContentType string
+	Data        []byte
+	Width       int
+	Height      int
+}
+
 // ValidateAndSanitizeImage validates the image header and dimensions, performs
 // a full decode to reject truncated/corrupt payloads, and re-encodes the image
 // without EXIF/GPS/text metadata before storage.
 func ValidateAndSanitizeImage(data []byte) (extension, contentType string, sanitized []byte, err error) {
+	img, err := ValidateAndSanitizeImageWithSize(data)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return img.Extension, img.ContentType, img.Data, nil
+}
+
+func ValidateAndSanitizeImageWithSize(data []byte) (SanitizedImage, error) {
 	if len(data) == 0 {
-		return "", "", nil, ErrInvalidImage
+		return SanitizedImage{}, ErrInvalidImage
 	}
 	if len(data) > MaxImageBytes {
-		return "", "", nil, ErrImageTooLarge
+		return SanitizedImage{}, ErrImageTooLarge
 	}
-	contentType = http.DetectContentType(data)
+	contentType := http.DetectContentType(data)
+	var extension string
 	switch contentType {
 	case "image/jpeg":
 		extension = "jpg"
 	case "image/png":
 		extension = "png"
 	default:
-		return "", "", nil, ErrInvalidImage
+		return SanitizedImage{}, ErrInvalidImage
 	}
 	config, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || config.Width <= 0 || config.Height <= 0 || config.Width > maxImageSide || config.Height > maxImageSide {
-		return "", "", nil, ErrInvalidImage
+		return SanitizedImage{}, ErrInvalidImage
 	}
 	if int64(config.Width)*int64(config.Height) > maxImagePixels {
-		return "", "", nil, ErrInvalidImage
+		return SanitizedImage{}, ErrInvalidImage
 	}
 	if (contentType == "image/jpeg" && format != "jpeg") || (contentType == "image/png" && format != "png") {
-		return "", "", nil, ErrInvalidImage
+		return SanitizedImage{}, ErrInvalidImage
 	}
 	decoded, decodedFormat, err := image.Decode(bytes.NewReader(data))
 	if err != nil || decodedFormat != format {
-		return "", "", nil, ErrInvalidImage
+		return SanitizedImage{}, ErrInvalidImage
 	}
 	var buf bytes.Buffer
 	if format == "jpeg" {
@@ -172,7 +191,14 @@ func ValidateAndSanitizeImage(data []byte) (extension, contentType string, sanit
 		err = png.Encode(&buf, decoded)
 	}
 	if err != nil {
-		return "", "", nil, ErrInvalidImage
+		return SanitizedImage{}, ErrInvalidImage
 	}
-	return extension, contentType, buf.Bytes(), nil
+	bounds := decoded.Bounds()
+	return SanitizedImage{
+		Extension:   extension,
+		ContentType: contentType,
+		Data:        buf.Bytes(),
+		Width:       bounds.Dx(),
+		Height:      bounds.Dy(),
+	}, nil
 }

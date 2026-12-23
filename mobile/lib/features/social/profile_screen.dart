@@ -570,7 +570,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               const SliverGridDelegateWithFixedCrossAxisCount(
                                   crossAxisCount: 3,
                                   crossAxisSpacing: 2,
-                                  mainAxisSpacing: 2),
+                                  mainAxisSpacing: 2,
+                                  childAspectRatio: 0.75),
                           itemCount: posts.length,
                           itemBuilder: (context, index) {
                             final post = posts[index];

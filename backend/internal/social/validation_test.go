@@ -60,11 +60,11 @@ func TestValidateImage(t *testing.T) {
 	if _, _, _, err := ValidateAndSanitizeImage(validPNG[:len(validPNG)/2]); err != ErrInvalidImage {
 		t.Fatalf("truncated png error = %v, want %v", err, ErrInvalidImage)
 	}
-	// Sanitized JPEG strips trailing APP/comment metadata bytes.
+	// Sanitized JPEG strips trailing APP/comment metadata bytes and returns dimensions.
 	withMeta := append([]byte(nil), sampleJPEG(t)...)
-	ext, contentType, clean, err := ValidateAndSanitizeImage(withMeta)
-	if err != nil || ext != "jpg" || contentType != "image/jpeg" || len(clean) == 0 {
-		t.Fatalf("sanitize jpeg = %q %q len=%d err=%v", ext, contentType, len(clean), err)
+	img, err := ValidateAndSanitizeImageWithSize(withMeta)
+	if err != nil || img.Extension != "jpg" || img.ContentType != "image/jpeg" || len(img.Data) == 0 || img.Width != 2 || img.Height != 2 {
+		t.Fatalf("sanitize jpeg = %+v err=%v", img, err)
 	}
 }
 

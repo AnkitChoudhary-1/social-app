@@ -177,7 +177,7 @@ class _PostCardState extends State<PostCard>
       onDoubleTap: _handleDoubleTap,
       child: AspectRatio(
         key: _imageKey,
-        aspectRatio: 1,
+        aspectRatio: post.displayAspectRatio,
         child: PostImage(api: widget.api, postId: post.id),
       ),
     );

@@ -77,6 +77,7 @@ class UserProfile {
 
 class PostItem {
   final String id, caption, imageUrl;
+  final int imageWidth, imageHeight;
   final String authorUserId, authorUsername, authorDisplayName, authorAvatarUrl;
   final bool authorIsFollowing, authorFollowRequested, authorIsMe;
   final DateTime? createdAt;
@@ -87,6 +88,8 @@ class PostItem {
     required this.id,
     required this.caption,
     required this.imageUrl,
+    this.imageWidth = 0,
+    this.imageHeight = 0,
     required this.authorUserId,
     required this.authorUsername,
     required this.authorDisplayName,
@@ -102,12 +105,21 @@ class PostItem {
     this.bookmarked = false,
   });
 
+  /// Instagram-style clamped feed aspect ratio: 4:5 (0.8) to 1.91:1.
+  /// Falls back to 1:1 when dimensions are unknown (older posts).
+  double get displayAspectRatio {
+    if (imageWidth <= 0 || imageHeight <= 0) return 1.0;
+    return (imageWidth / imageHeight).clamp(0.8, 1.91).toDouble();
+  }
+
   factory PostItem.fromJson(Map<String, dynamic> json) {
     final author = (json['author'] as Map<String, dynamic>?) ?? const {};
     return PostItem(
       id: json['id'] as String? ?? '',
       caption: json['caption'] as String? ?? '',
       imageUrl: json['image_url'] as String? ?? '',
+      imageWidth: (json['image_width'] as num?)?.toInt() ?? 0,
+      imageHeight: (json['image_height'] as num?)?.toInt() ?? 0,
       authorUserId: author['user_id'] as String? ?? '',
       authorUsername: author['username'] as String? ?? '',
       authorDisplayName: author['display_name'] as String? ?? '',
@@ -138,6 +150,8 @@ class PostItem {
         id: id,
         caption: caption ?? this.caption,
         imageUrl: imageUrl,
+        imageWidth: imageWidth,
+        imageHeight: imageHeight,
         authorUserId: authorUserId,
         authorUsername: authorUsername,
         authorDisplayName: authorDisplayName,

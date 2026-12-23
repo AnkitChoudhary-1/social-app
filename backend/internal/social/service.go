@@ -72,6 +72,8 @@ type Post struct {
 	ID           string    `json:"id"`
 	Caption      string    `json:"caption"`
 	ImageURL     string    `json:"image_url"`
+	ImageWidth   int       `json:"image_width"`
+	ImageHeight  int       `json:"image_height"`
 	CreatedAt    time.Time `json:"created_at"`
 	Author       Author    `json:"author"`
 	LikeCount    int64     `json:"like_count"`
@@ -687,31 +689,32 @@ func (s *Service) CreatePost(ctx context.Context, userID, caption string, image 
 	if err != nil {
 		return Post{}, err
 	}
-	extension, contentType, sanitized, err := ValidateAndSanitizeImage(image)
+	img, err := ValidateAndSanitizeImageWithSize(image)
 	if err != nil {
 		return Post{}, err
 	}
-	key, err := newObjectKey(extension)
+	key, err := newObjectKey(img.Extension)
 	if err != nil {
 		return Post{}, err
 	}
-	if err = s.Media.Put(ctx, key, contentType, sanitized); err != nil {
+	if err = s.Media.Put(ctx, key, img.ContentType, img.Data); err != nil {
 		return Post{}, err
 	}
 	var post Post
 	var imageKey string
 	err = s.DB.QueryRow(ctx, `
 WITH inserted AS (
-  INSERT INTO posts(user_id, caption, image_key)
-  VALUES($1, $2, $3)
-  RETURNING id, user_id, caption, image_key, created_at
+  INSERT INTO posts(user_id, caption, image_key, image_width, image_height)
+  VALUES($1, $2, $3, $4, $5)
+  RETURNING id, user_id, caption, image_key, image_width, image_height, created_at
 )
-SELECT i.id, i.caption, i.image_key, i.created_at, p.user_id, p.username, p.display_name
+SELECT i.id, i.caption, i.image_key, i.image_width, i.image_height, i.created_at, p.user_id, p.username, p.display_name
 FROM inserted i
-JOIN profiles p ON p.user_id = i.user_id`, userID, caption, key).Scan(
-		&post.ID, &post.Caption, &imageKey, &post.CreatedAt,
+JOIN profiles p ON p.user_id = i.user_id`, userID, caption, key, img.Width, img.Height).Scan(
+		&post.ID, &post.Caption, &imageKey, &post.ImageWidth, &post.ImageHeight, &post.CreatedAt,
 		&post.Author.UserID, &post.Author.Username, &post.Author.DisplayName,
 	)
+	post.Author.IsMe = true
 	if err != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -779,7 +782,7 @@ func (s *Service) listPosts(ctx context.Context, viewerID, rawCursor string, lim
 		cursorTime, cursorID = cursor.CreatedAt, cursor.ID
 	}
 	rows, err := s.DB.Query(ctx, `
-SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.display_name, pr.avatar_key,
+SELECT p.id, p.caption, p.image_key, p.image_width, p.image_height, p.created_at, p.user_id, pr.username, pr.display_name, pr.avatar_key,
   EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id),
   EXISTS (SELECT 1 FROM follow_requests fr WHERE fr.requester_id = $1 AND fr.recipient_id = p.user_id),
   (p.user_id = $1),
@@ -832,7 +835,7 @@ LIMIT $4`, viewerID, cursorTime, cursorID, limit+1)
 func scanPost(rows pgx.Rows) (Post, string, string, error) {
 	var post Post
 	var imageKey, avatarKey string
-	err := rows.Scan(&post.ID, &post.Caption, &imageKey, &post.CreatedAt,
+	err := rows.Scan(&post.ID, &post.Caption, &imageKey, &post.ImageWidth, &post.ImageHeight, &post.CreatedAt,
 		&post.Author.UserID, &post.Author.Username, &post.Author.DisplayName, &avatarKey,
 		&post.Author.IsFollowing, &post.Author.FollowRequested, &post.Author.IsMe,
 		&post.LikeCount, &post.CommentCount, &post.ShareCount, &post.Liked, &post.Bookmarked)
@@ -859,7 +862,7 @@ func (s *Service) UserPosts(ctx context.Context, viewerID, username, rawCursor s
 		cursorTime, cursorID = cursor.CreatedAt, cursor.ID
 	}
 	rows, err := s.DB.Query(ctx, `
-SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.display_name, pr.avatar_key,
+SELECT p.id, p.caption, p.image_key, p.image_width, p.image_height, p.created_at, p.user_id, pr.username, pr.display_name, pr.avatar_key,
   EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $5 AND f.following_id = p.user_id),
   EXISTS (SELECT 1 FROM follow_requests fr WHERE fr.requester_id = $5 AND fr.recipient_id = p.user_id),
   (p.user_id = $5),

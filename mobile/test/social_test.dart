@@ -1823,6 +1823,25 @@ void main() {
     expect(find.text('2'), findsOneWidget);
   });
 
+  test('post displayAspectRatio clamps extreme ratios like Instagram', () {
+    PostItem make(int w, int h) => PostItem(
+          id: 'p',
+          caption: '',
+          imageUrl: '',
+          imageWidth: w,
+          imageHeight: h,
+          authorUserId: 'u',
+          authorUsername: 'u',
+          authorDisplayName: 'U',
+        );
+    expect(make(0, 0).displayAspectRatio, 1.0);
+    expect(make(1000, 1000).displayAspectRatio, 1.0);
+    expect(make(1080, 1350).displayAspectRatio, closeTo(0.8, 0.001));
+    expect(make(500, 2000).displayAspectRatio, 0.8); // clamped portrait
+    expect(make(1600, 1200).displayAspectRatio, closeTo(1.333, 0.001));
+    expect(make(3000, 1000).displayAspectRatio, 1.91); // clamped landscape
+  });
+
   testWidgets('profile message button starts a conversation', (t) async {
     final store = MemoryStore()
       ..access = 'a'
