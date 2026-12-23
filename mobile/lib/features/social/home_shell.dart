@@ -151,22 +151,46 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     return CupertinoTabScaffold(
       controller: tabs,
-      tabBar: CupertinoTabBar(items: [
-        const BottomNavigationBarItem(
-            icon: Icon(LucideIcons.house), label: 'Feed'),
-        const BottomNavigationBarItem(
-            icon: Icon(LucideIcons.search), label: 'Discover'),
-        BottomNavigationBarItem(
-            icon: _badgedIcon(LucideIcons.message_circle, 'Messages',
-                unreadMessages, const ValueKey('messages-badge')),
-            label: 'Messages'),
-        BottomNavigationBarItem(
-            icon: _badgedIcon(LucideIcons.bell, 'Activity',
-                unreadNotifications, const ValueKey('activity-badge')),
-            label: 'Activity'),
-        const BottomNavigationBarItem(
-            icon: Icon(LucideIcons.user), label: 'Profile'),
-      ]),
+      tabBar: CupertinoTabBar(
+        iconSize: 22,
+        height: 48,
+        items: [
+          BottomNavigationBarItem(
+            icon: Semantics(
+              label: 'Feed',
+              child: const Icon(LucideIcons.house, size: 22),
+            ),
+          ),
+          BottomNavigationBarItem(
+            icon: Semantics(
+              label: 'Discover',
+              child: const Icon(LucideIcons.search, size: 22),
+            ),
+          ),
+          BottomNavigationBarItem(
+            icon: _badgedIcon(
+              LucideIcons.message_circle,
+              'Messages',
+              unreadMessages,
+              const ValueKey('messages-badge'),
+            ),
+          ),
+          BottomNavigationBarItem(
+            icon: _badgedIcon(
+              LucideIcons.bell,
+              'Activity',
+              unreadNotifications,
+              const ValueKey('activity-badge'),
+            ),
+          ),
+          BottomNavigationBarItem(
+            icon: Semantics(
+              label: 'Profile',
+              child: const Icon(LucideIcons.user, size: 22),
+            ),
+          ),
+        ],
+      ),
       tabBuilder: (context, index) {
         switch (index) {
           case 0:

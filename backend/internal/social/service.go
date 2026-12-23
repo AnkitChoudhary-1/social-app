@@ -59,10 +59,13 @@ type ProfileUpdate struct {
 }
 
 type Author struct {
-	UserID      string `json:"user_id"`
-	Username    string `json:"username"`
-	DisplayName string `json:"display_name"`
-	AvatarURL   string `json:"avatar_url,omitempty"`
+	UserID          string `json:"user_id"`
+	Username        string `json:"username"`
+	DisplayName     string `json:"display_name"`
+	AvatarURL       string `json:"avatar_url,omitempty"`
+	IsFollowing     bool   `json:"is_following"`
+	FollowRequested bool   `json:"follow_requested"`
+	IsMe            bool   `json:"is_me"`
 }
 
 type Post struct {
@@ -777,6 +780,9 @@ func (s *Service) listPosts(ctx context.Context, viewerID, rawCursor string, lim
 	}
 	rows, err := s.DB.Query(ctx, `
 SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.display_name, pr.avatar_key,
+  EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id),
+  EXISTS (SELECT 1 FROM follow_requests fr WHERE fr.requester_id = $1 AND fr.recipient_id = p.user_id),
+  (p.user_id = $1),
   (SELECT count(*) FROM post_likes pl WHERE pl.post_id = p.id),
   (SELECT count(*) FROM comments c WHERE c.post_id = p.id),
   (SELECT count(*) FROM post_shares ps WHERE ps.post_id = p.id),
@@ -828,6 +834,7 @@ func scanPost(rows pgx.Rows) (Post, string, string, error) {
 	var imageKey, avatarKey string
 	err := rows.Scan(&post.ID, &post.Caption, &imageKey, &post.CreatedAt,
 		&post.Author.UserID, &post.Author.Username, &post.Author.DisplayName, &avatarKey,
+		&post.Author.IsFollowing, &post.Author.FollowRequested, &post.Author.IsMe,
 		&post.LikeCount, &post.CommentCount, &post.ShareCount, &post.Liked, &post.Bookmarked)
 	return post, imageKey, avatarKey, err
 }
@@ -853,6 +860,9 @@ func (s *Service) UserPosts(ctx context.Context, viewerID, username, rawCursor s
 	}
 	rows, err := s.DB.Query(ctx, `
 SELECT p.id, p.caption, p.image_key, p.created_at, p.user_id, pr.username, pr.display_name, pr.avatar_key,
+  EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $5 AND f.following_id = p.user_id),
+  EXISTS (SELECT 1 FROM follow_requests fr WHERE fr.requester_id = $5 AND fr.recipient_id = p.user_id),
+  (p.user_id = $5),
   (SELECT count(*) FROM post_likes pl WHERE pl.post_id = p.id),
   (SELECT count(*) FROM comments c WHERE c.post_id = p.id),
   (SELECT count(*) FROM post_shares ps WHERE ps.post_id = p.id),

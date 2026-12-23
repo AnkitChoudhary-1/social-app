@@ -5,7 +5,6 @@ import '../../core/social_api.dart';
 import 'comments_screen.dart';
 import 'create_post_screen.dart';
 import 'post_card.dart';
-import 'post_detail_screen.dart';
 import 'profile_screen.dart';
 
 class FeedScreen extends StatefulWidget {
@@ -253,6 +252,66 @@ class _FeedScreenState extends State<FeedScreen> {
     }
   }
 
+  Future<void> _toggleFollowAuthor(PostItem post) async {
+    final username = post.authorUsername;
+    final wasRequested = post.authorFollowRequested;
+    if (wasRequested) {
+      _updateAuthorFollow(username, following: false, requested: false);
+      try {
+        await widget.api.unfollow(username);
+      } on SessionExpired {
+        _updateAuthorFollow(username, following: false, requested: true);
+        if (mounted) widget.onSessionExpired();
+      } catch (_) {
+        _updateAuthorFollow(username, following: false, requested: true);
+        if (mounted) setState(() => notice = 'Could not update follow status.');
+      }
+      return;
+    }
+    _updateAuthorFollow(username, following: true, requested: false);
+    try {
+      await widget.api.follow(username);
+      final updated = await widget.api.profile(username);
+      if (mounted) {
+        _updateAuthorFollow(
+          username,
+          following: updated.isFollowing,
+          requested: updated.followRequested,
+        );
+      }
+    } on SessionExpired {
+      _updateAuthorFollow(username, following: false, requested: false);
+      if (mounted) widget.onSessionExpired();
+    } on AuthException catch (e) {
+      _updateAuthorFollow(username, following: false, requested: false);
+      if (mounted) setState(() => notice = e.message);
+    } on SocialException catch (e) {
+      _updateAuthorFollow(username, following: false, requested: false);
+      if (mounted) setState(() => notice = e.message);
+    } catch (_) {
+      _updateAuthorFollow(username, following: false, requested: false);
+      if (mounted) setState(() => notice = 'Could not update follow status.');
+    }
+  }
+
+  void _updateAuthorFollow(
+    String username, {
+    required bool following,
+    required bool requested,
+  }) {
+    if (!mounted) return;
+    setState(() {
+      posts = posts
+          .map((item) => item.authorUsername == username
+              ? item.copyWith(
+                  authorIsFollowing: following,
+                  authorFollowRequested: requested,
+                )
+              : item)
+          .toList();
+    });
+  }
+
   void _replacePost(PostItem post) {
     if (!mounted) return;
     final index = posts.indexWhere((item) => item.id == post.id);
@@ -406,20 +465,15 @@ class _FeedScreenState extends State<FeedScreen> {
                 (context, index) => PostCard(
                   api: widget.api,
                   post: posts[index],
-                  onOpenPost: (p) async {
-                    await Navigator.of(context).push(CupertinoPageRoute(
-                        builder: (_) => PostDetailScreen(
-                            api: widget.api,
-                            postId: p.id,
-                            onSessionExpired: widget.onSessionExpired)));
-                    if (mounted) _load(clear: true);
-                  },
+                  allowFullScreenImage: true,
                   onOpenProfile: _openProfile,
                   onToggleLike: _toggleLike,
                   onToggleBookmark: _toggleBookmark,
+                  onToggleFollow: _toggleFollowAuthor,
                   onShareCountChanged: (count) =>
                       _replacePost(posts[index].copyWith(shareCount: count)),
                   onOpenComments: _openComments,
+                  onSessionExpired: widget.onSessionExpired,
                 ),
                 childCount: posts.length,
               ),
@@ -430,9 +484,10 @@ class _FeedScreenState extends State<FeedScreen> {
                 padding: EdgeInsets.symmetric(vertical: 16),
                 child: Center(child: CupertinoActivityIndicator()),
               ),
-            )
-          else
-            const SliverToBoxAdapter(child: SizedBox(height: 8)),
+            ),
+          SliverToBoxAdapter(
+            child: SizedBox(height: MediaQuery.of(context).padding.bottom + 24),
+          ),
         ],
       ),
     );

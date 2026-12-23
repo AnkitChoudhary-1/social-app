@@ -1,10 +1,11 @@
 import 'dart:math' as math;
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
-import 'package:share_plus/share_plus.dart';
 import '../../core/social_api.dart';
 import 'image_viewer_screen.dart';
+import 'people_screen.dart';
 import 'post_image.dart';
+import 'share_sheet.dart';
 import 'time_format.dart';
 import 'user_avatar.dart';
 
@@ -16,8 +17,10 @@ class PostCard extends StatefulWidget {
     required this.onOpenProfile,
     required this.onToggleLike,
     this.onToggleBookmark,
+    this.onToggleFollow,
     this.onShareCountChanged,
     required this.onOpenComments,
+    required this.onSessionExpired,
     this.onOpenPost,
     this.allowFullScreenImage = false,
   });
@@ -28,8 +31,10 @@ class PostCard extends StatefulWidget {
   final ValueChanged<String> onOpenProfile;
   final ValueChanged<PostItem> onToggleLike;
   final ValueChanged<PostItem>? onToggleBookmark;
+  final ValueChanged<PostItem>? onToggleFollow;
   final ValueChanged<int>? onShareCountChanged;
   final ValueChanged<PostItem> onOpenComments;
+  final VoidCallback onSessionExpired;
   final bool allowFullScreenImage;
 
   @override
@@ -38,12 +43,13 @@ class PostCard extends StatefulWidget {
 
 class _PostCardState extends State<PostCard>
     with SingleTickerProviderStateMixin {
+  final GlobalKey _imageKey = GlobalKey();
   final GlobalKey _likeIconKey = GlobalKey();
-  final GlobalKey _shareButtonKey = GlobalKey();
   late final AnimationController _heartPulse = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 240),
   );
+  Offset? _lastDoubleTapLocal;
   Offset? _lastDoubleTapGlobal;
 
   @override
@@ -53,22 +59,37 @@ class _PostCardState extends State<PostCard>
   }
 
   void _handleDoubleTapDown(TapDownDetails details) {
+    _lastDoubleTapLocal = details.localPosition;
     _lastDoubleTapGlobal = details.globalPosition;
   }
 
   void _handleDoubleTap() {
-    final start = _lastDoubleTapGlobal;
+    final startLocal = _lastDoubleTapLocal;
+    final startGlobal = _lastDoubleTapGlobal;
     if (!widget.post.liked) {
       widget.onToggleLike(widget.post);
     }
-    if (start != null) {
-      _launchFlyingHeart(start);
+    if (startGlobal != null) {
+      _launchFlyingHeart(startLocal, startGlobal);
     } else {
       _heartPulse.forward(from: 0);
     }
   }
 
-  void _launchFlyingHeart(Offset startGlobal) {
+  Offset? _currentStartGlobal(Offset? startLocal, Offset fallback) {
+    if (startLocal == null) return fallback;
+    final box = _imageKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || !box.attached) return fallback;
+    return box.localToGlobal(startLocal);
+  }
+
+  Offset? _currentLikeCenterGlobal(Offset fallback) {
+    final box = _likeIconKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || !box.attached) return fallback;
+    return box.localToGlobal(box.size.center(Offset.zero));
+  }
+
+  void _launchFlyingHeart(Offset? startLocal, Offset startGlobal) {
     final overlay = Overlay.maybeOf(context, rootOverlay: true);
     final likeBox =
         _likeIconKey.currentContext?.findRenderObject() as RenderBox?;
@@ -76,13 +97,21 @@ class _PostCardState extends State<PostCard>
       _heartPulse.forward(from: 0);
       return;
     }
-    final targetGlobal =
-        likeBox.localToGlobal(likeBox.size.center(Offset.zero));
+    var lastStart = startGlobal;
+    var lastEnd = likeBox.localToGlobal(likeBox.size.center(Offset.zero));
     late OverlayEntry entry;
     entry = OverlayEntry(
       builder: (_) => _FlyingHeartOverlay(
-        start: startGlobal,
-        end: targetGlobal,
+        getStart: () {
+          final next = _currentStartGlobal(startLocal, lastStart);
+          if (next != null) lastStart = next;
+          return lastStart;
+        },
+        getEnd: () {
+          final next = _currentLikeCenterGlobal(lastEnd);
+          if (next != null) lastEnd = next;
+          return lastEnd;
+        },
         onComplete: () {
           entry.remove();
           if (mounted) _heartPulse.forward(from: 0);
@@ -92,130 +121,23 @@ class _PostCardState extends State<PostCard>
     overlay.insert(entry);
   }
 
-  Future<void> _showShareOptions() async {
-    final action = await showCupertinoModalPopup<String>(
-      context: context,
-      builder: (ctx) => CupertinoActionSheet(
-        title: const Text('Share post'),
-        actions: [
-          CupertinoActionSheetAction(
-            onPressed: () => Navigator.pop(ctx, 'external'),
-            child: const Text('Share link'),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () => Navigator.pop(ctx, 'message'),
-            child: const Text('Send in Messages'),
-          ),
-        ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx),
-          child: const Text('Cancel'),
-        ),
-      ),
-    );
-    if (!mounted || action == null) return;
-    if (action == 'external') {
-      await _shareExternal();
-    } else if (action == 'message') {
-      await _shareInMessage();
-    }
-  }
-
-  Future<void> _showNotice(String title, String message) async {
-    if (!mounted) return;
-    await showCupertinoDialog<void>(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: Text(title),
-        content: Text(message),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('OK'),
-          ),
-        ],
-      ),
+  void _openShareSheet() {
+    ShareSheet.show(
+      context,
+      api: widget.api,
+      post: widget.post,
+      onSessionExpired: widget.onSessionExpired,
+      onShareCountChanged: widget.onShareCountChanged,
     );
   }
 
-  Future<void> _shareExternal() async {
-    final post = widget.post;
-    final box =
-        _shareButtonKey.currentContext?.findRenderObject() as RenderBox?;
-    final origin = box != null && box.hasSize
-        ? box.localToGlobal(Offset.zero) & box.size
-        : null;
-    try {
-      final result = await widget.api.sharePost(post.id, channel: 'external');
-      widget.onShareCountChanged?.call(result.shareCount);
-      if (result.isPrivate || result.shareUrl.isEmpty) {
-        await _showNotice(
-          'Private post',
-          'This post is from a private account, so no public share link was created. You can send it in Messages to an approved follower.',
-        );
-        return;
-      }
-      final author = post.authorDisplayName.isEmpty
-          ? '@${post.authorUsername}'
-          : '${post.authorDisplayName} (@${post.authorUsername})';
-      final parts = <String>[
-        if (post.caption.isNotEmpty) '$author: ${post.caption}' else author,
-        result.shareUrl,
-      ];
-      await SharePlus.instance.share(
-        ShareParams(
-          text: parts.join('\n'),
-          subject: 'Post by @${post.authorUsername}',
-          sharePositionOrigin: origin,
-        ),
-      );
-    } catch (e) {
-      await _showNotice('Could not share', e.toString());
-    }
-  }
-
-  Future<void> _shareInMessage() async {
-    final controller = TextEditingController();
-    final recipient = await showCupertinoDialog<String>(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('Send in Messages'),
-        content: Padding(
-          padding: const EdgeInsets.only(top: 10),
-          child: CupertinoTextField(
-            key: const ValueKey('share-recipient-input'),
-            controller: controller,
-            placeholder: 'Recipient username',
-            autocorrect: false,
-            enableSuggestions: false,
-          ),
-        ),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          CupertinoDialogAction(
-            isDefaultAction: true,
-            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: const Text('Send'),
-          ),
-        ],
-      ),
+  void _openLikesSheet() {
+    PeopleScreen.showLikes(
+      context,
+      api: widget.api,
+      postId: widget.post.id,
+      onSessionExpired: widget.onSessionExpired,
     );
-    controller.dispose();
-    if (!mounted || recipient == null || recipient.isEmpty) return;
-    try {
-      final result = await widget.api.sharePost(
-        widget.post.id,
-        channel: 'message',
-        recipientUsername: recipient,
-      );
-      widget.onShareCountChanged?.call(result.shareCount);
-      await _showNotice('Sent', 'Shared this post with @$recipient.');
-    } catch (e) {
-      await _showNotice('Could not send', e.toString());
-    }
   }
 
   void _handleImageTap() {
@@ -236,10 +158,14 @@ class _PostCardState extends State<PostCard>
     final post = widget.post;
     final label = CupertinoColors.label.resolveFrom(context);
     final red = CupertinoColors.systemRed.resolveFrom(context);
+    final accent = CupertinoColors.activeBlue.resolveFrom(context);
     final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
     final title = post.authorDisplayName.isEmpty
         ? '@${post.authorUsername}'
         : post.authorDisplayName;
+    final showFollow = widget.onToggleFollow != null &&
+        !post.authorIsMe &&
+        !post.authorIsFollowing;
 
     final image = GestureDetector(
       key: ValueKey('open-post-${post.id}'),
@@ -250,6 +176,7 @@ class _PostCardState extends State<PostCard>
       onDoubleTapDown: _handleDoubleTapDown,
       onDoubleTap: _handleDoubleTap,
       child: AspectRatio(
+        key: _imageKey,
         aspectRatio: 1,
         child: PostImage(api: widget.api, postId: post.id),
       ),
@@ -265,49 +192,93 @@ class _PostCardState extends State<PostCard>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => widget.onOpenProfile(post.authorUsername),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
-              child: Row(
-                children: [
-                  UserAvatar(
-                    username: post.authorUsername,
-                    avatarUrl: post.authorAvatarUrl,
-                    radius: 17,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => widget.onOpenProfile(post.authorUsername),
+                    child: Row(
                       children: [
-                        Text(
-                          title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
+                        UserAvatar(
+                          username: post.authorUsername,
+                          avatarUrl: post.authorAvatarUrl,
+                          radius: 17,
+                        ),
+                        const SizedBox(width: 10),
+                        Flexible(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  if (showFollow) ...[
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      '·',
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        color: muted,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    GestureDetector(
+                                      key: ValueKey(
+                                          'follow-author-${post.id}'),
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () =>
+                                          widget.onToggleFollow!(post),
+                                      child: Text(
+                                        post.authorFollowRequested
+                                            ? 'Requested'
+                                            : 'Follow',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          color: post.authorFollowRequested
+                                              ? muted
+                                              : accent,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              if (post.authorDisplayName.isNotEmpty)
+                                Text(
+                                  '@${post.authorUsername}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 12, color: muted),
+                                ),
+                            ],
                           ),
                         ),
-                        if (post.authorDisplayName.isNotEmpty)
-                          Text(
-                            '@${post.authorUsername}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 12, color: muted),
-                          ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Text(
-                    relativeTime(post.createdAt),
-                    style: TextStyle(fontSize: 12, color: muted),
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  relativeTime(post.createdAt),
+                  style: TextStyle(fontSize: 12, color: muted),
+                ),
+              ],
             ),
           ),
           image,
@@ -315,28 +286,52 @@ class _PostCardState extends State<PostCard>
             padding: const EdgeInsets.fromLTRB(6, 4, 6, 0),
             child: Row(
               children: [
-                _PostAction(
-                  key: ValueKey('like-${post.id}'),
-                  iconWidget: ScaleTransition(
-                    scale: pulseScale,
-                    child: SizedBox(
-                      key: _likeIconKey,
-                      width: 24,
-                      height: 24,
-                      child: post.liked
-                          ? CustomPaint(painter: _SolidHeartPainter(red))
-                          : Icon(LucideIcons.heart, size: 23, color: label),
+                Semantics(
+                  button: true,
+                  label: post.liked ? 'Unlike post' : 'Like post',
+                  child: GestureDetector(
+                    key: ValueKey('like-${post.id}'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      widget.onToggleLike(post);
+                      _heartPulse.forward(from: 0);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 8, 4, 8),
+                      child: ScaleTransition(
+                        scale: pulseScale,
+                        child: SizedBox(
+                          key: _likeIconKey,
+                          width: 24,
+                          height: 24,
+                          child: post.liked
+                              ? CustomPaint(painter: _SolidHeartPainter(red))
+                              : Icon(LucideIcons.heart, size: 23, color: label),
+                        ),
+                      ),
                     ),
                   ),
-                  color: post.liked ? red : label,
-                  label: '${post.likeCount}',
-                  semanticsLabel: post.liked ? 'Unlike post' : 'Like post',
-                  onTap: () {
-                    widget.onToggleLike(post);
-                    _heartPulse.forward(from: 0);
-                  },
                 ),
-                const SizedBox(width: 2),
+                Semantics(
+                  button: true,
+                  label: 'View likes',
+                  child: GestureDetector(
+                    key: ValueKey('like-count-${post.id}'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _openLikesSheet,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(2, 8, 10, 8),
+                      child: Text(
+                        '${post.likeCount}',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: post.liked ? red : label,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
                 _PostAction(
                   key: ValueKey('comments-${post.id}'),
                   iconWidget: Icon(LucideIcons.message_circle,
@@ -349,14 +344,11 @@ class _PostCardState extends State<PostCard>
                 const SizedBox(width: 2),
                 _PostAction(
                   key: ValueKey('share-${post.id}'),
-                  iconWidget: SizedBox(
-                    key: _shareButtonKey,
-                    child: Icon(LucideIcons.share, size: 22, color: label),
-                  ),
+                  iconWidget: Icon(LucideIcons.share, size: 22, color: label),
                   color: label,
                   label: post.shareCount > 0 ? '${post.shareCount}' : '',
                   semanticsLabel: 'Share post',
-                  onTap: _showShareOptions,
+                  onTap: _openShareSheet,
                 ),
                 const Spacer(),
                 if (widget.onToggleBookmark != null)
@@ -451,13 +443,13 @@ class _PostAction extends StatelessWidget {
 
 class _FlyingHeartOverlay extends StatefulWidget {
   const _FlyingHeartOverlay({
-    required this.start,
-    required this.end,
+    required this.getStart,
+    required this.getEnd,
     required this.onComplete,
   });
 
-  final Offset start;
-  final Offset end;
+  final Offset Function() getStart;
+  final Offset Function() getEnd;
   final VoidCallback onComplete;
 
   @override
@@ -492,28 +484,26 @@ class _FlyingHeartOverlayState extends State<_FlyingHeartOverlay>
       child: AnimatedBuilder(
         animation: _controller,
         builder: (context, child) {
+          // Recompute both endpoints every frame so sudden scrolling keeps
+          // the heart locked onto the photo and aimed at the moving icon.
+          final start = widget.getStart();
+          final end = widget.getEnd();
           final t = _controller.value;
-          // Stage 1 (0..0.34): spring pop right at the tap location.
-          // Stage 2 (0.34..1.0): fly smoothly along an arc to the like button.
           final Offset pos;
           final double scale;
           final double opacity;
           if (t < 0.34) {
             final p = t / 0.34;
             final pop = Curves.elasticOut.transform(p);
-            pos = widget.start;
+            pos = start;
             scale = 0.35 + pop * 0.95;
             opacity = (p * 3).clamp(0.0, 1.0);
           } else {
             final p = Curves.easeInOutCubic.transform((t - 0.34) / 0.66);
-            final midX = (widget.start.dx + widget.end.dx) / 2;
             final arcLift = math.sin(p * math.pi) * 34;
             pos = Offset(
-              widget.start.dx + (widget.end.dx - widget.start.dx) * p +
-                  (midX - widget.start.dx) * 0.08 * math.sin(p * math.pi),
-              widget.start.dy +
-                  (widget.end.dy - widget.start.dy) * p -
-                  arcLift,
+              start.dx + (end.dx - start.dx) * p,
+              start.dy + (end.dy - start.dy) * p - arcLift,
             );
             scale = 1.3 - p * 0.95;
             opacity = p > 0.85 ? (1.0 - (p - 0.85) / 0.15) : 1.0;

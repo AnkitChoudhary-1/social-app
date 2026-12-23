@@ -5,11 +5,36 @@ import 'profile_screen.dart';
 import 'user_avatar.dart';
 
 class PeopleScreen extends StatefulWidget {
-  const PeopleScreen({super.key, required this.api, required this.onSessionExpired, this.postId});
+  const PeopleScreen({
+    super.key,
+    required this.api,
+    required this.onSessionExpired,
+    this.postId,
+    this.sheetScrollController,
+  });
   final SocialApi api;
   final VoidCallback onSessionExpired;
   // Null selects the current user's incoming follow requests.
   final String? postId;
+  final ScrollController? sheetScrollController;
+
+  static Future<void> showLikes(
+    BuildContext context, {
+    required SocialApi api,
+    required String postId,
+    required VoidCallback onSessionExpired,
+  }) {
+    return showCupertinoSheet<void>(
+      context: context,
+      scrollableBuilder: (_, controller) => PeopleScreen(
+        api: api,
+        postId: postId,
+        onSessionExpired: onSessionExpired,
+        sheetScrollController: controller,
+      ),
+    );
+  }
+
   @override
   State<PeopleScreen> createState() => _PeopleScreenState();
 }
@@ -52,8 +77,29 @@ class _PeopleScreenState extends State<PeopleScreen> {
 
   @override
   Widget build(BuildContext context) => CupertinoPageScaffold(
-    navigationBar: CupertinoNavigationBar(middle: Text(widget.postId == null ? 'Follow requests' : 'Likes')),
-    child: SafeArea(child: CustomScrollView(slivers: [
+    navigationBar: CupertinoNavigationBar(
+      middle: widget.sheetScrollController == null
+          ? Text(widget.postId == null ? 'Follow requests' : 'Likes')
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 4),
+                  decoration: BoxDecoration(
+                    color: CupertinoColors.systemGrey3.resolveFrom(context),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Text(widget.postId == null ? 'Follow requests' : 'Likes'),
+              ],
+            ),
+    ),
+    child: SafeArea(
+      child: CustomScrollView(
+        controller: widget.sheetScrollController,
+        slivers: [
       CupertinoSliverRefreshControl(onRefresh: _load),
       SliverToBoxAdapter(child: Column(children: [
         if (notice.isNotEmpty) Padding(padding: const EdgeInsets.all(16), child: Text(notice)),

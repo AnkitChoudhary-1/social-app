@@ -84,6 +84,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
             api: widget.api,
             post: current,
             allowFullScreenImage: true,
+            onSessionExpired: widget.onSessionExpired,
             onShareCountChanged: (count) {
               if (mounted) {
                 setState(() => post = post?.copyWith(shareCount: count));

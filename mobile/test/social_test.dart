@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -1507,12 +1508,12 @@ void main() {
       findsOneWidget,
     );
 
-    await t.tap(find.text('Messages'));
+    await t.tap(find.byIcon(LucideIcons.message_circle));
     await t.pumpAndSettle();
     expect(find.byType(MessagesScreen), findsOneWidget);
     expect(find.text('Bob'), findsOneWidget);
 
-    await t.tap(find.text('Feed'));
+    await t.tap(find.byIcon(LucideIcons.house));
     await t.pumpAndSettle();
     await t.tap(find.byKey(const ValueKey('open-create')));
     await t.pumpAndSettle();
@@ -1648,12 +1649,13 @@ void main() {
     expect(find.byType(ImageViewerScreen), findsNothing);
   });
 
-  testWidgets('share post sends via backend and updates share count',
+  testWidgets('share sheet selects following user and updates share count',
       (t) async {
     final store = MemoryStore()
       ..access = 'a'
       ..refresh = 'r';
     Map<String, dynamic>? shareBody;
+    var followCalls = 0;
     final pngBytes = base64Decode(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
     );
@@ -1674,12 +1676,91 @@ void main() {
                     'user_id': 'alice',
                     'username': 'alice_1',
                     'display_name': 'Alice',
+                    'is_following': false,
+                    'is_me': false,
                   },
-                  'like_count': 0,
+                  'like_count': 3,
                   'comment_count': 0,
                   'share_count': 1,
                   'liked': false,
                   'bookmarked': false,
+                }
+              ],
+            }),
+            200,
+          );
+        }
+        if (r.url.path == '/v1/me') {
+          return http.Response(
+            jsonEncode({
+              'user_id': 'me',
+              'username': 'me_user',
+              'display_name': 'Me',
+              'bio': '',
+              'follower_count': 0,
+              'following_count': 1,
+              'post_count': 0,
+              'is_following': false,
+              'is_me': true,
+            }),
+            200,
+          );
+        }
+        if (r.url.path == '/v1/profiles/me_user/following') {
+          return http.Response(
+            jsonEncode({
+              'users': [
+                {
+                  'user_id': 'bob',
+                  'username': 'bob_1',
+                  'display_name': 'Bob',
+                  'bio': '',
+                  'follower_count': 1,
+                  'following_count': 0,
+                  'post_count': 0,
+                  'is_following': true,
+                  'is_me': false,
+                }
+              ],
+            }),
+            200,
+          );
+        }
+        if (r.url.path == '/v1/profiles/alice_1/follow' && r.method == 'POST') {
+          followCalls++;
+          return http.Response('', 204);
+        }
+        if (r.url.path == '/v1/profiles/alice_1' && r.method == 'GET') {
+          return http.Response(
+            jsonEncode({
+              'user_id': 'alice',
+              'username': 'alice_1',
+              'display_name': 'Alice',
+              'bio': '',
+              'follower_count': 1,
+              'following_count': 0,
+              'post_count': 1,
+              'is_following': true,
+              'follow_requested': false,
+              'is_me': false,
+            }),
+            200,
+          );
+        }
+        if (r.url.path == '/v1/posts/p1/likes') {
+          return http.Response(
+            jsonEncode({
+              'users': [
+                {
+                  'user_id': 'bob',
+                  'username': 'bob_1',
+                  'display_name': 'Bob',
+                  'bio': '',
+                  'follower_count': 0,
+                  'following_count': 0,
+                  'post_count': 0,
+                  'is_following': true,
+                  'is_me': false,
                 }
               ],
             }),
@@ -1710,22 +1791,35 @@ void main() {
       home: FeedScreen(api: api, onSessionExpired: () {}),
     ));
     await t.pumpAndSettle();
-    expect(find.text('1'), findsOneWidget);
 
+    // Inline Follow button works directly from the post header.
+    expect(find.byKey(const ValueKey('follow-author-p1')), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('follow-author-p1')));
+    await t.pumpAndSettle();
+    expect(followCalls, 1);
+    expect(find.byKey(const ValueKey('follow-author-p1')), findsNothing);
+
+    // Tapping the like count opens the Likes sheet (not PostDetailScreen).
+    await t.ensureVisible(find.byKey(const ValueKey('like-count-p1')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('like-count-p1')));
+    await t.pumpAndSettle();
+    expect(find.byType(PeopleScreen), findsOneWidget);
+    expect(find.byType(PostDetailScreen), findsNothing);
+    Navigator.of(t.element(find.byType(PeopleScreen))).pop();
+    await t.pumpAndSettle();
+
+    // Share sheet lists Following users and sends directly to selected user.
     await t.ensureVisible(find.byKey(const ValueKey('share-p1')));
     await t.pumpAndSettle();
     await t.tap(find.byKey(const ValueKey('share-p1')));
     await t.pumpAndSettle();
-    await t.tap(find.text('Send in Messages'));
+    await t.tap(find.byKey(const ValueKey('share-user-bob_1')));
     await t.pumpAndSettle();
-    await t.enterText(find.byKey(const ValueKey('share-recipient-input')), 'bob_1');
-    await t.tap(find.text('Send'));
+    await t.tap(find.byKey(const ValueKey('share-send-button')));
     await t.pumpAndSettle();
 
     expect(shareBody, {'channel': 'message', 'recipient_username': 'bob_1'});
-    expect(find.text('Shared this post with @bob_1.'), findsOneWidget);
-    await t.tap(find.text('OK'));
-    await t.pumpAndSettle();
     expect(find.text('2'), findsOneWidget);
   });
 

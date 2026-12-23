@@ -4,7 +4,6 @@ import '../../core/social_api.dart';
 import 'comments_screen.dart';
 import 'post_card.dart';
 import 'profile_screen.dart';
-import 'post_detail_screen.dart';
 
 class BookmarksScreen extends StatefulWidget {
   const BookmarksScreen({
@@ -167,11 +166,7 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
                         (context, index) => PostCard(
                           api: widget.api,
                           post: posts[index],
-                          onOpenPost: (p) async {
-                            await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => PostDetailScreen(
-                              api: widget.api, postId: p.id, onSessionExpired: widget.onSessionExpired)));
-                            if (mounted) _load();
-                          },
+                          allowFullScreenImage: true,
                           onOpenProfile: (u) => Navigator.of(context).push(
                             CupertinoPageRoute(
                               builder: (_) => ProfileScreen(
@@ -193,6 +188,7 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
                             onCountChanged: (count) =>
                                 _replacePost(p.copyWith(commentCount: count)),
                           ),
+                          onSessionExpired: widget.onSessionExpired,
                         ),
                         childCount: posts.length,
                       ),
@@ -209,6 +205,10 @@ class _BookmarksScreenState extends State<BookmarksScreen> {
                         ),
                       ),
                     ),
+                  SliverToBoxAdapter(
+                    child: SizedBox(
+                        height: MediaQuery.of(context).padding.bottom + 24),
+                  ),
                 ],
               ),
       ),

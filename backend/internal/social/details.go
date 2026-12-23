@@ -40,6 +40,9 @@ func (s *Service) Post(ctx context.Context, viewerID, postID string) (Post, erro
 	}
 	rows, err := s.DB.Query(ctx, `
  SELECT p.id,p.caption,p.image_key,p.created_at,p.user_id,pr.username,pr.display_name,pr.avatar_key,
+ EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=p.user_id),
+ EXISTS(SELECT 1 FROM follow_requests fr WHERE fr.requester_id=$1 AND fr.recipient_id=p.user_id),
+ (p.user_id=$1),
  (SELECT count(*) FROM post_likes l WHERE l.post_id=p.id),
  (SELECT count(*) FROM comments c WHERE c.post_id=p.id),
  (SELECT count(*) FROM post_shares ps WHERE ps.post_id=p.id),

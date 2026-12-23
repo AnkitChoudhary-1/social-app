@@ -78,6 +78,7 @@ class UserProfile {
 class PostItem {
   final String id, caption, imageUrl;
   final String authorUserId, authorUsername, authorDisplayName, authorAvatarUrl;
+  final bool authorIsFollowing, authorFollowRequested, authorIsMe;
   final DateTime? createdAt;
   final int likeCount, commentCount, shareCount;
   final bool liked, bookmarked;
@@ -90,6 +91,9 @@ class PostItem {
     required this.authorUsername,
     required this.authorDisplayName,
     this.authorAvatarUrl = '',
+    this.authorIsFollowing = false,
+    this.authorFollowRequested = false,
+    this.authorIsMe = false,
     this.createdAt,
     this.likeCount = 0,
     this.commentCount = 0,
@@ -108,6 +112,9 @@ class PostItem {
       authorUsername: author['username'] as String? ?? '',
       authorDisplayName: author['display_name'] as String? ?? '',
       authorAvatarUrl: author['avatar_url'] as String? ?? '',
+      authorIsFollowing: author['is_following'] == true,
+      authorFollowRequested: author['follow_requested'] == true,
+      authorIsMe: author['is_me'] == true,
       createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
       likeCount: (json['like_count'] as num?)?.toInt() ?? 0,
       commentCount: (json['comment_count'] as num?)?.toInt() ?? 0,
@@ -119,6 +126,8 @@ class PostItem {
 
   PostItem copyWith({
     String? caption,
+    bool? authorIsFollowing,
+    bool? authorFollowRequested,
     int? likeCount,
     int? commentCount,
     int? shareCount,
@@ -133,6 +142,10 @@ class PostItem {
         authorUsername: authorUsername,
         authorDisplayName: authorDisplayName,
         authorAvatarUrl: authorAvatarUrl,
+        authorIsFollowing: authorIsFollowing ?? this.authorIsFollowing,
+        authorFollowRequested:
+            authorFollowRequested ?? this.authorFollowRequested,
+        authorIsMe: authorIsMe,
         createdAt: createdAt,
         likeCount: likeCount ?? this.likeCount,
         commentCount: commentCount ?? this.commentCount,
