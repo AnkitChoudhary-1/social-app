@@ -1,4 +1,5 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
@@ -10,6 +11,7 @@ import 'people_screen.dart';
 import 'follow_list_screen.dart';
 import 'sessions_screen.dart';
 import 'user_avatar.dart';
+import 'zino_colors.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen(
@@ -367,232 +369,476 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (mounted) _load();
   }
 
+  Widget _actionRow({
+    required ZinoPalette palette,
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    bool destructive = false,
+    bool showDivider = true,
+  }) {
+    final fg = destructive ? ZinoPalette.coral : palette.text;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          border: showDivider
+              ? Border(bottom: BorderSide(color: palette.border))
+              : null,
+        ),
+        child: Row(
+          children: [
+            Icon(icon, size: 17, color: fg),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
+              ),
+            ),
+            Icon(LucideIcons.chevron_right,
+                size: 16, color: palette.textMuted),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final current = profile;
+    final palette = ZinoPalette.of(context);
+    final topPad = MediaQuery.of(context).padding.top;
+    final isRootTab = widget.username == null;
+
     return CupertinoPageScaffold(
-      navigationBar: CupertinoNavigationBar(
-        middle: Text(current == null ? 'Profile' : '@${current.username}'),
-      ),
-      child: SafeArea(
-        child: loading && current == null
-            ? const Center(child: CupertinoActivityIndicator())
-            : current == null
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(notice.isEmpty
-                              ? 'Could not load this profile.'
-                              : notice),
-                          const SizedBox(height: 12),
-                          CupertinoButton(
-                              onPressed: _load, child: const Text('Try again')),
-                        ],
+      backgroundColor: palette.phoneBg,
+      navigationBar: isRootTab
+          ? null
+          : CupertinoNavigationBar(
+              backgroundColor: palette.surface,
+              border: Border(bottom: BorderSide(color: palette.border)),
+              middle: Text(current == null ? 'Profile' : '@${current.username}'),
+            ),
+      child: Column(
+        children: [
+          if (isRootTab)
+            Container(
+              padding: EdgeInsets.fromLTRB(18, topPad + 12, 18, 12),
+              decoration: BoxDecoration(
+                color: palette.surface,
+                border: Border(bottom: BorderSide(color: palette.border)),
+              ),
+              child: Row(
+                children: [
+                  const ZinoMark(size: 24),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      current == null ? 'Profile' : '@${current.username}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.4,
+                        color: palette.text,
                       ),
                     ),
-                  )
-                : ListView(
-                    padding: const EdgeInsets.only(bottom: 32),
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
+                  ),
+                ],
+              ),
+            ),
+          Expanded(
+            child: loading && current == null
+                ? const Center(child: CupertinoActivityIndicator())
+                : current == null
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                notice.isEmpty
+                                    ? 'Could not load this profile.'
+                                    : notice,
+                                style: TextStyle(color: palette.textMuted),
+                              ),
+                              const SizedBox(height: 12),
+                              CupertinoButton(
+                                onPressed: _load,
+                                child: const Text(
+                                  'Try again',
+                                  style: TextStyle(color: ZinoPalette.coral),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    : ListView(
+                        padding: EdgeInsets.only(
+                            bottom: MediaQuery.of(context).padding.bottom + 32),
+                        children: [
+                          Container(
+                            color: palette.surface,
+                            padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
+                            decoration: null,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                UserAvatar(
-                                    username: current.username,
-                                    avatarUrl: current.avatarUrl,
-                                    radius: 34),
-                                const SizedBox(width: 16),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text('@${current.username}',
-                                          style: const TextStyle(
-                                              fontSize: 22,
-                                              fontWeight: FontWeight.bold)),
-                                      if (current.displayName.isNotEmpty)
-                                        Padding(
-                                          padding:
-                                              const EdgeInsets.only(top: 2),
-                                          child: Text(current.displayName),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                            if (current.bio.isNotEmpty)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 12),
-                                child: Text(current.bio),
-                              ),
-                            const SizedBox(height: 16),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceAround,
-                              children: [
-                                _Stat(current.postCount, 'Posts'),
-                                _Stat(
-                                  current.followerCount,
-                                  'Followers',
-                                  onTap: current.canViewContent ? () =>
-                                      _openFollowList(FollowListKind.followers) : null,
-                                ),
-                                _Stat(
-                                  current.followingCount,
-                                  'Following',
-                                  onTap: current.canViewContent ? () =>
-                                      _openFollowList(FollowListKind.following) : null,
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 16),
-                            if (current.isMe) ...[
-                              CupertinoButton.filled(
-                                onPressed: _editProfile,
-                                child: const Text('Edit profile'),
-                              ),
-                              const SizedBox(height: 8),
-                              CupertinoButton(
-                                onPressed: () async {
-                                  await Navigator.of(context).push(CupertinoPageRoute(builder: (_) => PeopleScreen(
-                                    api: widget.api, onSessionExpired: widget.onSessionExpired)));
-                                  if (mounted) _load();
-                                }, child: const Text('Follow requests')),
-                              CupertinoButton(
-                                onPressed: _openBookmarks,
-                                child: const Text('Saved posts'),
-                              ),
-                              CupertinoButton(
-                                onPressed: _openSessions,
-                                child: const Text('Active sessions'),
-                              ),
-                              CupertinoButton(
-                                onPressed: _signOut,
-                                child: const Text('Sign out'),
-                              ),
-                            ] else ...[
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: CupertinoButton.filled(
-                                      key: const ValueKey('follow-profile'),
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 8),
-                                      onPressed: busy || current.isBlocked
-                                          ? null
-                                          : _toggleFollow,
-                                      child: busy
-                                          ? const CupertinoActivityIndicator()
-                                          : Text(current.isBlocked
-                                              ? 'Blocked'
-                                              : current.isFollowing
-                                                  ? 'Following'
-                                                  : current.followRequested
-                                                      ? 'Requested'
-                                                      : 'Follow'),
+                                Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.all(2),
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                            color: palette.border, width: 1.5),
+                                      ),
+                                      child: UserAvatar(
+                                        username: current.username,
+                                        avatarUrl: current.avatarUrl,
+                                        radius: 34,
+                                      ),
                                     ),
-                                  ),
-                                  if (!current.isBlocked) ...[
-                                    const SizedBox(width: 8),
+                                    const SizedBox(width: 18),
                                     Expanded(
-                                      child: CupertinoButton(
-                                        key: const ValueKey('message-profile'),
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 8),
-                                        onPressed:
-                                            busy || messaging ? null : _messageUser,
-                                        child: messaging
-                                            ? const CupertinoActivityIndicator()
-                                            : const Text('Message'),
+                                      child: Row(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.spaceAround,
+                                        children: [
+                                          _Stat(current.postCount, 'Posts'),
+                                          _Stat(
+                                            current.followerCount,
+                                            'Followers',
+                                            onTap: current.canViewContent
+                                                ? () => _openFollowList(
+                                                    FollowListKind.followers)
+                                                : null,
+                                          ),
+                                          _Stat(
+                                            current.followingCount,
+                                            'Following',
+                                            onTap: current.canViewContent
+                                                ? () => _openFollowList(
+                                                    FollowListKind.following)
+                                                : null,
+                                          ),
+                                        ],
                                       ),
                                     ),
                                   ],
-                                ],
-                              ),
-                              const SizedBox(height: 4),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  CupertinoButton(
-                                    onPressed: busy ? null : _toggleBlock,
-                                    child: Text(
-                                      current.isBlocked ? 'Unblock' : 'Block',
-                                      style: TextStyle(
-                                          color: CupertinoColors.systemRed
-                                              .resolveFrom(context)),
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  current.displayName.isEmpty
+                                      ? '@${current.username}'
+                                      : current.displayName,
+                                  style: TextStyle(
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: -0.3,
+                                    color: palette.text,
+                                  ),
+                                ),
+                                if (current.displayName.isNotEmpty)
+                                  Text(
+                                    '@${current.username}',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: palette.textMuted,
                                     ),
                                   ),
-                                  CupertinoButton(
-                                    onPressed: busy ? null : _reportUser,
-                                    child: const Text('Report'),
+                                if (current.bio.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 6),
+                                    child: Text(
+                                      current.bio,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        height: 1.45,
+                                        color: palette.text,
+                                      ),
+                                    ),
+                                  ),
+                                const SizedBox(height: 14),
+                                if (current.isMe) ...[
+                                  SizedBox(
+                                    width: double.infinity,
+                                    height: 38,
+                                    child: CupertinoButton(
+                                      padding: EdgeInsets.zero,
+                                      color: palette.surfaceSubtle,
+                                      borderRadius: BorderRadius.circular(12),
+                                      onPressed: _editProfile,
+                                      child: Text(
+                                        'Edit profile',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                          color: palette.text,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ] else ...[
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: SizedBox(
+                                          height: 38,
+                                          child: CupertinoButton(
+                                            key: const ValueKey(
+                                                'follow-profile'),
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 8),
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                            color: (current.isFollowing ||
+                                                    current.followRequested ||
+                                                    current.isBlocked)
+                                                ? palette.surfaceSubtle
+                                                : ZinoPalette.coral,
+                                            disabledColor:
+                                                palette.surfaceSubtle,
+                                            onPressed: busy || current.isBlocked
+                                                ? null
+                                                : _toggleFollow,
+                                            child: busy
+                                                ? const CupertinoActivityIndicator()
+                                                : Text(
+                                                    current.isBlocked
+                                                        ? 'Blocked'
+                                                        : current.isFollowing
+                                                            ? 'Following'
+                                                            : current
+                                                                    .followRequested
+                                                                ? 'Requested'
+                                                                : 'Follow',
+                                                    style: TextStyle(
+                                                      fontSize: 13,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color: (current
+                                                                  .isFollowing ||
+                                                              current
+                                                                  .followRequested ||
+                                                              current.isBlocked)
+                                                          ? palette.text
+                                                          : CupertinoColors
+                                                              .white,
+                                                    ),
+                                                  ),
+                                          ),
+                                        ),
+                                      ),
+                                      if (!current.isBlocked) ...[
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: SizedBox(
+                                            height: 38,
+                                            child: CupertinoButton(
+                                              key: const ValueKey(
+                                                  'message-profile'),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 8),
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                              color: palette.surfaceSubtle,
+                                              onPressed: busy || messaging
+                                                  ? null
+                                                  : _messageUser,
+                                              child: messaging
+                                                  ? const CupertinoActivityIndicator()
+                                                  : Text(
+                                                      'Message',
+                                                      style: TextStyle(
+                                                        fontSize: 13,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                        color: palette.text,
+                                                      ),
+                                                    ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      CupertinoButton(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 12, vertical: 4),
+                                        minimumSize: const Size(0, 30),
+                                        onPressed: busy ? null : _toggleBlock,
+                                        child: Text(
+                                          current.isBlocked
+                                              ? 'Unblock'
+                                              : 'Block',
+                                          style: const TextStyle(
+                                            fontSize: 13,
+                                            color: ZinoPalette.coral,
+                                          ),
+                                        ),
+                                      ),
+                                      CupertinoButton(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 12, vertical: 4),
+                                        minimumSize: const Size(0, 30),
+                                        onPressed: busy ? null : _reportUser,
+                                        child: Text(
+                                          'Report',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            color: palette.textMuted,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ],
-                              ),
-                            ],
-                            if (notice.isNotEmpty)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 8),
-                                child: Semantics(
-                                    liveRegion: true, child: Text(notice)),
-                              ),
-                          ],
-                        ),
-                      ),
-                      Container(
-                        height: 1,
-                        color: CupertinoColors.separator.resolveFrom(context),
-                      ),
-                       if (!current.canViewContent)
-                         Padding(padding: const EdgeInsets.all(32), child: Center(child: Text(
-                           current.isBlocked ? 'This account is blocked.' : 'This account is private. Follow to request access.')))
-                       else if (posts.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.all(32),
-                          child: Center(
-                            child: Text(
-                                loading ? 'Loading posts…' : 'No posts yet.'),
+                                if (notice.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 8),
+                                    child: Semantics(
+                                      liveRegion: true,
+                                      child: Text(
+                                        notice,
+                                        style: const TextStyle(
+                                            color: ZinoPalette.coral,
+                                            fontSize: 13.5),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
-                        )
-                      else
-                        GridView.builder(
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          padding: const EdgeInsets.all(2),
-                          gridDelegate:
-                              const SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: 3,
-                                  crossAxisSpacing: 2,
-                                  mainAxisSpacing: 2,
-                                  childAspectRatio: 0.75),
-                          itemCount: posts.length,
-                          itemBuilder: (context, index) {
-                            final post = posts[index];
-                            return GestureDetector(
-                              onTap: () => _openPost(post),
-                              child: PostImage(api: widget.api, postId: post.id),
-                            );
-                          },
-                        ),
-                      if (nextCursor != null)
-                        Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: CupertinoButton(
-                            onPressed: loadingMore ? null : _loadMore,
-                            child: loadingMore
-                                ? const CupertinoActivityIndicator()
-                                : const Text('Load more'),
-                          ),
-                        ),
-                    ],
-                  ),
+                          Container(height: 1, color: palette.border),
+                          if (current.isMe)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: palette.surface,
+                                  borderRadius: BorderRadius.circular(18),
+                                  border: Border.all(color: palette.border),
+                                ),
+                                clipBehavior: Clip.antiAlias,
+                                child: Column(
+                                  children: [
+                                    _actionRow(
+                                      palette: palette,
+                                      icon: LucideIcons.user_plus,
+                                      label: 'Follow requests',
+                                      onTap: () async {
+                                        await Navigator.of(context).push(
+                                            CupertinoPageRoute(
+                                                builder: (_) => PeopleScreen(
+                                                    api: widget.api,
+                                                    onSessionExpired: widget
+                                                        .onSessionExpired)));
+                                        if (mounted) _load();
+                                      },
+                                    ),
+                                    _actionRow(
+                                      palette: palette,
+                                      icon: LucideIcons.bookmark,
+                                      label: 'Saved posts',
+                                      onTap: _openBookmarks,
+                                    ),
+                                    _actionRow(
+                                      palette: palette,
+                                      icon: LucideIcons.shield,
+                                      label: 'Active sessions',
+                                      onTap: _openSessions,
+                                    ),
+                                    _actionRow(
+                                      palette: palette,
+                                      icon: LucideIcons.log_out,
+                                      label: 'Sign out',
+                                      onTap: _signOut,
+                                      destructive: true,
+                                      showDivider: false,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          const SizedBox(height: 12),
+                          if (!current.canViewContent)
+                            Padding(
+                              padding: const EdgeInsets.all(32),
+                              child: Center(
+                                child: Text(
+                                  current.isBlocked
+                                      ? 'This account is blocked.'
+                                      : 'This account is private. Follow to request access.',
+                                  style: TextStyle(color: palette.textMuted),
+                                  textAlign: TextAlign.center,
+                                ),
+                              ),
+                            )
+                          else if (posts.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.all(32),
+                              child: Center(
+                                child: Text(
+                                  loading ? 'Loading posts…' : 'No posts yet.',
+                                  style: TextStyle(color: palette.textMuted),
+                                ),
+                              ),
+                            )
+                          else
+                            GridView.builder(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              padding: const EdgeInsets.all(2),
+                              gridDelegate:
+                                  const SliverGridDelegateWithFixedCrossAxisCount(
+                                      crossAxisCount: 3,
+                                      crossAxisSpacing: 2,
+                                      mainAxisSpacing: 2,
+                                      childAspectRatio: 0.75),
+                              itemCount: posts.length,
+                              itemBuilder: (context, index) {
+                                final post = posts[index];
+                                return GestureDetector(
+                                  onTap: () => _openPost(post),
+                                  child: PostImage(
+                                      api: widget.api, postId: post.id),
+                                );
+                              },
+                            ),
+                          if (nextCursor != null)
+                            Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: CupertinoButton(
+                                onPressed: loadingMore ? null : _loadMore,
+                                child: loadingMore
+                                    ? const CupertinoActivityIndicator()
+                                    : const Text(
+                                        'Load more',
+                                        style:
+                                            TextStyle(color: ZinoPalette.coral),
+                                      ),
+                              ),
+                            ),
+                        ],
+                      ),
+          ),
+        ],
       ),
     );
   }
@@ -606,13 +852,23 @@ class _Stat extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = ZinoPalette.of(context);
     final content = Column(
       children: [
-        Text('$value',
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-        Text(label,
-            style: TextStyle(
-                color: CupertinoColors.secondaryLabel.resolveFrom(context))),
+        Text(
+          '$value',
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.3,
+            color: palette.text,
+          ),
+        ),
+        const SizedBox(height: 1),
+        Text(
+          label,
+          style: TextStyle(fontSize: 11.5, color: palette.textMuted),
+        ),
       ],
     );
     if (onTap == null) return content;
@@ -620,7 +876,7 @@ class _Stat extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
         child: content,
       ),
     );

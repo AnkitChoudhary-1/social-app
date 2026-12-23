@@ -6,6 +6,7 @@ import 'comments_screen.dart';
 import 'create_post_screen.dart';
 import 'post_card.dart';
 import 'profile_screen.dart';
+import 'zino_colors.dart';
 
 class FeedScreen extends StatefulWidget {
   const FeedScreen(
@@ -25,11 +26,8 @@ class FeedScreen extends StatefulWidget {
   State<FeedScreen> createState() => _FeedScreenState();
 }
 
-enum _FeedScope { following, explore }
-
 class _FeedScreenState extends State<FeedScreen> {
   final scroll = ScrollController();
-  _FeedScope scope = _FeedScope.following;
   int _loadVersion = 0;
   List<PostItem> posts = [];
   String? nextCursor;
@@ -84,15 +82,7 @@ class _FeedScreenState extends State<FeedScreen> {
   }
 
   Future<PostPage> _fetchPage({String? cursor}) {
-    return scope == _FeedScope.explore
-        ? widget.api.explore(cursor: cursor)
-        : widget.api.feed(cursor: cursor);
-  }
-
-  void _selectScope(_FeedScope? next) {
-    if (next == null || next == scope) return;
-    setState(() => scope = next);
-    _load(clear: true);
+    return widget.api.explore(cursor: cursor);
   }
 
   Future<void> _load({bool clear = false}) async {
@@ -333,21 +323,30 @@ class _FeedScreenState extends State<FeedScreen> {
     );
   }
 
-  Widget _createButton(BuildContext context) {
+  Widget _createButton(BuildContext context, ZinoPalette palette) {
     return Semantics(
       button: true,
       label: 'New post',
-      child: CupertinoButton(
+      child: GestureDetector(
         key: const ValueKey('open-create'),
-        padding: const EdgeInsets.all(4),
-        onPressed: _openCreate,
-        child: const Icon(LucideIcons.square_plus, size: 24),
+        behavior: HitTestBehavior.opaque,
+        onTap: _openCreate,
+        child: Container(
+          width: 34,
+          height: 34,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: palette.surfaceSubtle,
+            shape: BoxShape.circle,
+            border: Border.all(color: palette.border),
+          ),
+          child: Icon(LucideIcons.plus, size: 18, color: palette.text),
+        ),
       ),
     );
   }
 
   Widget _emptyState(BuildContext context, Color muted) {
-    final following = scope == _FeedScope.following;
     return SliverFillRemaining(
       hasScrollBody: false,
       child: Padding(
@@ -356,7 +355,7 @@ class _FeedScreenState extends State<FeedScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(
-              following ? LucideIcons.users : LucideIcons.images,
+              LucideIcons.images,
               size: 44,
               color: muted,
             ),
@@ -367,24 +366,33 @@ class _FeedScreenState extends State<FeedScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              following
-                  ? 'Follow people from Discover to see their photos here, or switch to Explore.'
-                  : 'No posts yet. Tap + at the top right to share the first photo.',
+              'No posts yet. Tap + at the top right to share the first photo.',
               textAlign: TextAlign.center,
               style: TextStyle(color: muted, fontSize: 14, height: 1.35),
             ),
             const SizedBox(height: 16),
-            if (following && widget.onOpenDiscover != null)
-              CupertinoButton.filled(
+            if (widget.onOpenDiscover != null)
+              CupertinoButton(
                 key: const ValueKey('empty-find-people'),
+                color: ZinoPalette.coral,
+                borderRadius: BorderRadius.circular(12),
                 onPressed: widget.onOpenDiscover,
-                child: const Text('Find people'),
+                child: const Text(
+                  'Find people',
+                  style: TextStyle(
+                    color: CupertinoColors.white,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               )
             else
               CupertinoButton(
                 key: const ValueKey('empty-refresh'),
                 onPressed: () => _load(clear: true),
-                child: const Text('Refresh'),
+                child: const Text(
+                  'Refresh',
+                  style: TextStyle(color: ZinoPalette.coral),
+                ),
               ),
           ],
         ),
@@ -394,105 +402,123 @@ class _FeedScreenState extends State<FeedScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
+    final palette = ZinoPalette.of(context);
+    final topPad = MediaQuery.of(context).padding.top;
     return CupertinoPageScaffold(
-      child: CustomScrollView(
-        controller: scroll,
-        scrollCacheExtent: const ScrollCacheExtent.pixels(900),
-        slivers: [
-          CupertinoSliverNavigationBar(
-            largeTitle: const Text('Feed'),
-            trailing: _createButton(context),
-          ),
-          CupertinoSliverRefreshControl(
-            onRefresh: () => _load(clear: true),
-          ),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-              child: CupertinoSlidingSegmentedControl<_FeedScope>(
-                key: const ValueKey('feed-scope'),
-                groupValue: scope,
-                onValueChanged: _selectScope,
-                children: const {
-                  _FeedScope.following: Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-                    child: Text('Following'),
-                  ),
-                  _FeedScope.explore: Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-                    child: Text('Explore'),
-                  ),
-                },
-              ),
+      backgroundColor: palette.phoneBg,
+      child: Column(
+        children: [
+          Container(
+            padding: EdgeInsets.fromLTRB(18, topPad + 12, 18, 12),
+            decoration: BoxDecoration(
+              color: palette.surface,
+              border: Border(bottom: BorderSide(color: palette.border)),
+            ),
+            child: Column(
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        const ZinoMark(size: 28),
+                        const SizedBox(width: 9),
+                        Text(
+                          'Feed',
+                          style: TextStyle(
+                            fontSize: 26,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.65,
+                            color: palette.text,
+                          ),
+                        ),
+                      ],
+                    ),
+                    _createButton(context, palette),
+                  ],
+                ),
+              ],
             ),
           ),
-          if (notice.isNotEmpty)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                child: Container(
-                  width: double.infinity,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: CupertinoColors.systemRed.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      notice,
-                      style: TextStyle(
-                        color: CupertinoColors.systemRed.resolveFrom(context),
-                        fontSize: 14,
+          Expanded(
+            child: CustomScrollView(
+              controller: scroll,
+              scrollCacheExtent: const ScrollCacheExtent.pixels(900),
+              slivers: [
+                CupertinoSliverRefreshControl(
+                  onRefresh: () => _load(clear: true),
+                ),
+                if (notice.isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: ZinoPalette.coral.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            notice,
+                            style: const TextStyle(
+                              color: ZinoPalette.coral,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
+                if (loading && posts.isEmpty)
+                  const SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(child: CupertinoActivityIndicator()),
+                  )
+                else if (posts.isEmpty)
+                  _emptyState(context, palette.textMuted)
+                else
+                  SliverList(
+                    delegate: SliverChildBuilderDelegate(
+                      (context, index) => PostCard(
+                        api: widget.api,
+                        post: posts[index],
+                        allowFullScreenImage: true,
+                        onOpenProfile: _openProfile,
+                        onToggleLike: _toggleLike,
+                        onToggleBookmark: _toggleBookmark,
+                        onToggleFollow: _toggleFollowAuthor,
+                        onShareCountChanged: (count) => _replacePost(
+                            posts[index].copyWith(shareCount: count)),
+                        onPostChanged: _replacePost,
+                        onPostDeleted: (deleted) {
+                          if (!mounted) return;
+                          setState(() => posts = posts
+                              .where((item) => item.id != deleted.id)
+                              .toList());
+                        },
+                        onOpenComments: _openComments,
+                        onSessionExpired: widget.onSessionExpired,
+                      ),
+                      childCount: posts.length,
+                    ),
+                  ),
+                if (loadingMore)
+                  const SliverToBoxAdapter(
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
+                      child: Center(child: CupertinoActivityIndicator()),
+                    ),
+                  ),
+                SliverToBoxAdapter(
+                  child: SizedBox(
+                      height: MediaQuery.of(context).padding.bottom + 24),
                 ),
-              ),
+              ],
             ),
-          if (loading && posts.isEmpty)
-            const SliverFillRemaining(
-              hasScrollBody: false,
-              child: Center(child: CupertinoActivityIndicator()),
-            )
-          else if (posts.isEmpty)
-            _emptyState(context, muted)
-          else
-            SliverList(
-              delegate: SliverChildBuilderDelegate(
-                (context, index) => PostCard(
-                  api: widget.api,
-                  post: posts[index],
-                  allowFullScreenImage: true,
-                  onOpenProfile: _openProfile,
-                  onToggleLike: _toggleLike,
-                  onToggleBookmark: _toggleBookmark,
-                  onToggleFollow: _toggleFollowAuthor,
-                  onShareCountChanged: (count) =>
-                      _replacePost(posts[index].copyWith(shareCount: count)),
-                  onPostChanged: _replacePost,
-                  onPostDeleted: (deleted) {
-                    if (!mounted) return;
-                    setState(() => posts =
-                        posts.where((item) => item.id != deleted.id).toList());
-                  },
-                  onOpenComments: _openComments,
-                  onSessionExpired: widget.onSessionExpired,
-                ),
-                childCount: posts.length,
-              ),
-            ),
-          if (loadingMore)
-            const SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
-                child: Center(child: CupertinoActivityIndicator()),
-              ),
-            ),
-          SliverToBoxAdapter(
-            child: SizedBox(height: MediaQuery.of(context).padding.bottom + 24),
           ),
         ],
       ),

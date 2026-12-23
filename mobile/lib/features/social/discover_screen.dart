@@ -3,8 +3,11 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
+import 'post_detail_screen.dart';
+import 'post_image.dart';
 import 'profile_screen.dart';
 import 'user_avatar.dart';
+import 'zino_colors.dart';
 
 class DiscoverScreen extends StatefulWidget {
   const DiscoverScreen(
@@ -26,6 +29,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   final busyUsernames = <String>{};
   Timer? debounce;
   List<UserProfile> users = [];
+  List<PostItem> explorePosts = [];
   String? nextCursor;
   String query = '';
   String notice = '';
@@ -36,6 +40,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   void initState() {
     super.initState();
     scroll.addListener(_onScroll);
+    _loadExplorePreview();
   }
 
   @override
@@ -45,6 +50,17 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     scroll.dispose();
     search.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadExplorePreview() async {
+    try {
+      final page = await widget.api.explore();
+      if (mounted) {
+        setState(() => explorePosts = page.posts.take(8).toList());
+      }
+    } catch (_) {
+      // Best-effort explore preview beneath search prompt.
+    }
   }
 
   void _onScroll() {
@@ -186,11 +202,17 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         users = users
             .map((item) => item.username == user.username
                 ? item.copyWith(
-                    isFollowing: !wasFollowing && !user.followRequested && !user.isPrivate,
-                    followRequested: !wasFollowing && !user.followRequested && user.isPrivate,
+                    isFollowing: !wasFollowing &&
+                        !user.followRequested &&
+                        !user.isPrivate,
+                    followRequested: !wasFollowing &&
+                        !user.followRequested &&
+                        user.isPrivate,
                     followerCount: wasFollowing
                         ? (item.followerCount > 0 ? item.followerCount - 1 : 0)
-                        : (user.isPrivate || user.followRequested ? item.followerCount : item.followerCount + 1),
+                        : (user.isPrivate || user.followRequested
+                            ? item.followerCount
+                            : item.followerCount + 1),
                   )
                 : item)
             .toList();
@@ -219,65 +241,250 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     if (mounted && query.isNotEmpty) _run(query);
   }
 
+  Future<void> _openPost(PostItem post) async {
+    await Navigator.of(context).push(CupertinoPageRoute(
+      builder: (_) => PostDetailScreen(
+        api: widget.api,
+        postId: post.id,
+        onSessionExpired: widget.onSessionExpired,
+      ),
+    ));
+  }
+
   @override
   Widget build(BuildContext context) {
-    final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
+    final palette = ZinoPalette.of(context);
+    final topPad = MediaQuery.of(context).padding.top;
+
     return CupertinoPageScaffold(
-      navigationBar: const CupertinoNavigationBar(
-        middle: Text('Discover'),
-      ),
-      child: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-              child: CupertinoSearchTextField(
-                key: const ValueKey('discover-search'),
-                controller: search,
-                placeholder: 'Search by username or name',
-                onChanged: _onChanged,
-                onSubmitted: _onSubmitted,
-              ),
+      backgroundColor: palette.phoneBg,
+      child: Column(
+        children: [
+          Container(
+            padding: EdgeInsets.fromLTRB(18, topPad + 12, 18, 12),
+            decoration: BoxDecoration(
+              color: palette.surface,
+              border: Border(bottom: BorderSide(color: palette.border)),
             ),
-            if (notice.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    const ZinoMark(size: 28),
+                    const SizedBox(width: 9),
+                    Text(
+                      'Discover',
+                      style: TextStyle(
+                        fontSize: 26,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.65,
+                        color: palette.text,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                CupertinoTextField(
+                  key: const ValueKey('discover-search'),
+                  controller: search,
+                  placeholder: 'Search people by username or name…',
+                  placeholderStyle: TextStyle(
+                    color: palette.textMuted,
+                    fontSize: 14,
+                  ),
+                  style: TextStyle(color: palette.text, fontSize: 14),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                  prefix: Padding(
+                    padding: const EdgeInsets.only(left: 12),
+                    child: Icon(LucideIcons.search,
+                        size: 17, color: palette.textMuted),
+                  ),
+                  clearButtonMode: OverlayVisibilityMode.editing,
+                  textInputAction: TextInputAction.search,
+                  onChanged: _onChanged,
+                  onSubmitted: _onSubmitted,
+                  decoration: BoxDecoration(
+                    color: palette.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(13),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (notice.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+              child: Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: ZinoPalette.coral.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
                 child: Semantics(
                   liveRegion: true,
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: Text(notice),
+                  child: Text(
+                    notice,
+                    style:
+                        const TextStyle(color: ZinoPalette.coral, fontSize: 14),
                   ),
                 ),
               ),
-            Expanded(child: _body(muted)),
-          ],
-        ),
+            ),
+          Expanded(child: _body(palette)),
+        ],
       ),
     );
   }
 
-  Widget _body(Color muted) {
+  Widget _body(ZinoPalette palette) {
     if (!searched) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(LucideIcons.search, size: 42),
-              const SizedBox(height: 12),
-              const Text('Find people to follow',
-                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
-              const SizedBox(height: 8),
-              Text(
-                'Search by username or display name. Tap a person to see their posts.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: muted),
-              ),
-            ],
+      return ListView(
+        padding: EdgeInsets.fromLTRB(
+            14, 14, 14, MediaQuery.of(context).padding.bottom + 24),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: palette.surface,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: palette.border),
+            ),
+            child: Column(
+              children: [
+                Container(
+                  width: 48,
+                  height: 48,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: palette.surfaceSubtle,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(LucideIcons.search,
+                      size: 22, color: palette.textMuted),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Find people to follow',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: palette.text,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Search by username or display name. Tap a person to see their posts.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      color: palette.textMuted, fontSize: 13.5, height: 1.35),
+                ),
+              ],
+            ),
           ),
-        ),
+          if (explorePosts.isNotEmpty) ...[
+            const SizedBox(height: 18),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Recent moments',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: palette.text,
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: _loadExplorePreview,
+                    child: const Text(
+                      'Refresh',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: ZinoPalette.coral,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: explorePosts.length,
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                crossAxisSpacing: 10,
+                mainAxisSpacing: 10,
+                childAspectRatio: 0.92,
+              ),
+              itemBuilder: (context, index) {
+                final post = explorePosts[index];
+                return GestureDetector(
+                  onTap: () => _openPost(post),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: palette.surface,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: palette.border),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: PostImage(
+                            api: widget.api,
+                            postId: post.id,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(10, 7, 10, 8),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '@${post.authorUsername}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: palette.text,
+                                  ),
+                                ),
+                              ),
+                              if (post.likeCount > 0) ...[
+                                const SizedBox(width: 4),
+                                Icon(LucideIcons.heart,
+                                    size: 11, color: palette.textMuted),
+                                const SizedBox(width: 2),
+                                Text(
+                                  '${post.likeCount}',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: palette.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ],
       );
     }
     if (loading && users.isEmpty) {
@@ -290,73 +497,98 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           child: Text(
             notice.isEmpty ? 'No one matches “$query”.' : notice,
             textAlign: TextAlign.center,
-            style: TextStyle(color: muted),
+            style: TextStyle(color: palette.textMuted),
           ),
         ),
       );
     }
-    return ListView.separated(
+    return ListView(
       controller: scroll,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      itemCount: users.length + (nextCursor != null ? 1 : 0),
-      separatorBuilder: (context, index) => Container(
-        height: 1,
-        margin: const EdgeInsets.only(left: 68),
-        color: CupertinoColors.separator.resolveFrom(context),
-      ),
-      itemBuilder: (context, index) {
-        if (index >= users.length) {
-          return Padding(
+      padding: EdgeInsets.fromLTRB(
+          14, 14, 14, MediaQuery.of(context).padding.bottom + 24),
+      children: [
+        Container(
+          decoration: BoxDecoration(
+            color: palette.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: palette.border),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              for (var i = 0; i < users.length; i++)
+                _DiscoverTile(
+                  palette: palette,
+                  user: users[i],
+                  busy: busyUsernames.contains(users[i].username),
+                  showDivider: i < users.length - 1,
+                  onOpen: () => _openProfile(users[i].username),
+                  onToggleFollow: () => _toggleFollow(users[i]),
+                ),
+            ],
+          ),
+        ),
+        if (nextCursor != null)
+          Padding(
             padding: const EdgeInsets.all(12),
             child: Center(
               child: loadingMore
                   ? const CupertinoActivityIndicator()
                   : CupertinoButton(
                       onPressed: _loadMore,
-                      child: const Text('Load more'),
+                      child: const Text(
+                        'Load more',
+                        style: TextStyle(color: ZinoPalette.coral),
+                      ),
                     ),
             ),
-          );
-        }
-        final user = users[index];
-        return _DiscoverTile(
-          user: user,
-          busy: busyUsernames.contains(user.username),
-          onOpen: () => _openProfile(user.username),
-          onToggleFollow: () => _toggleFollow(user),
-        );
-      },
+          ),
+      ],
     );
   }
 }
 
 class _DiscoverTile extends StatelessWidget {
   const _DiscoverTile({
+    required this.palette,
     required this.user,
     required this.busy,
+    required this.showDivider,
     required this.onOpen,
     required this.onToggleFollow,
   });
+  final ZinoPalette palette;
   final UserProfile user;
   final bool busy;
+  final bool showDivider;
   final VoidCallback onOpen;
   final VoidCallback onToggleFollow;
 
   @override
   Widget build(BuildContext context) {
-    final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
     final followers = user.followerCount == 1
         ? '1 follower'
         : '${user.followerCount} followers';
+    final isSecondary = user.isFollowing || user.followRequested;
     return GestureDetector(
       key: ValueKey('discover-user-${user.username}'),
       behavior: HitTestBehavior.opaque,
       onTap: onOpen,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, 11, 12, 11),
+        decoration: BoxDecoration(
+          border: showDivider
+              ? Border(bottom: BorderSide(color: palette.border))
+              : null,
+        ),
         child: Row(
           children: [
-            UserAvatar(username: user.username, avatarUrl: user.avatarUrl, radius: 22),
+            UserAvatar(
+              username: user.username,
+              avatarUrl: user.avatarUrl,
+              radius: 22,
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -368,14 +600,22 @@ class _DiscoverTile extends StatelessWidget {
                         : user.displayName,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 14,
+                      color: palette.text,
+                    ),
                   ),
-                  Text('@${user.username}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: muted, fontSize: 13)),
-                  Text(followers,
-                      style: TextStyle(color: muted, fontSize: 12)),
+                  Text(
+                    '@${user.username}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: palette.textMuted, fontSize: 12.5),
+                  ),
+                  Text(
+                    followers,
+                    style: TextStyle(color: palette.textMuted, fontSize: 11.5),
+                  ),
                 ],
               ),
             ),
@@ -386,21 +626,23 @@ class _DiscoverTile extends StatelessWidget {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                 minimumSize: const Size(0, 32),
-                color: user.isFollowing
-                    ? CupertinoColors.systemGrey5.resolveFrom(context)
-                    : CupertinoColors.activeBlue.resolveFrom(context),
-                disabledColor: CupertinoColors.systemGrey4.resolveFrom(context),
+                borderRadius: BorderRadius.circular(999),
+                color: isSecondary ? palette.surfaceSubtle : ZinoPalette.coral,
+                disabledColor: palette.surfaceSubtle,
                 onPressed: busy ? null : onToggleFollow,
                 child: busy
                     ? const CupertinoActivityIndicator(radius: 8)
                     : Text(
-                        user.isFollowing ? 'Following' : user.followRequested ? 'Requested' : 'Follow',
+                        user.isFollowing
+                            ? 'Following'
+                            : user.followRequested
+                                ? 'Requested'
+                                : 'Follow',
                         style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: user.isFollowing
-                              ? CupertinoColors.label.resolveFrom(context)
-                              : CupertinoColors.white,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color:
+                              isSecondary ? palette.text : CupertinoColors.white,
                         ),
                       ),
               ),

@@ -112,6 +112,13 @@ class PostItem {
     return (imageWidth / imageHeight).clamp(0.8, 1.91).toDouble();
   }
 
+  /// Exact unclamped aspect ratio from the image's natural dimensions,
+  /// or null when dimensions are unavailable.
+  double? get naturalAspectRatio {
+    if (imageWidth <= 0 || imageHeight <= 0) return null;
+    return imageWidth / imageHeight;
+  }
+
   factory PostItem.fromJson(Map<String, dynamic> json) {
     final author = (json['author'] as Map<String, dynamic>?) ?? const {};
     return PostItem(

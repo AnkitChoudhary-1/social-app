@@ -621,7 +621,7 @@ void main() {
       client: MockClient((r) async {
         calls.add(r);
         final path = r.url.path;
-        if (path == '/v1/feed') {
+        if (path == '/v1/explore') {
           return http.Response(jsonEncode({'posts': [post()]}), 200);
         }
         if (path == '/v1/posts/p1/like' && r.method == 'POST') {
@@ -958,7 +958,7 @@ void main() {
     expect(find.byKey(const ValueKey('notifications-mark-all')), findsNothing);
   });
 
-  testWidgets('feed switches between Following and Explore', (t) async {
+  testWidgets('feed loads Explore directly without scope tabs', (t) async {
     final store = MemoryStore()
       ..access = 'a'
       ..refresh = 'r';
@@ -968,9 +968,6 @@ void main() {
       sessions: store,
       client: MockClient((r) async {
         paths.add(r.url.path);
-        if (r.url.path == '/v1/feed') {
-          return http.Response(jsonEncode({'posts': []}), 200);
-        }
         if (r.url.path == '/v1/explore') {
           return http.Response(
             jsonEncode({
@@ -1002,12 +999,9 @@ void main() {
       home: FeedScreen(api: api, onSessionExpired: () {}),
     ));
     await t.pumpAndSettle();
-    expect(paths, contains('/v1/feed'));
-    expect(find.text('Your feed is empty'), findsOneWidget);
-
-    await t.tap(find.text('Explore'));
-    await t.pumpAndSettle();
     expect(paths, contains('/v1/explore'));
+    expect(paths, isNot(contains('/v1/feed')));
+    expect(find.byKey(const ValueKey('feed-scope')), findsNothing);
     expect(find.textContaining('hello world'), findsOneWidget);
   });
 
@@ -1667,7 +1661,7 @@ void main() {
       baseUri: Uri.https('example.test'),
       sessions: store,
       client: MockClient((r) async {
-        if (r.url.path == '/v1/feed') {
+        if (r.url.path == '/v1/explore') {
           return http.Response(
             jsonEncode({
               'posts': [

@@ -5,6 +5,7 @@ import '../../core/social_api.dart';
 import 'chat_screen.dart';
 import 'time_format.dart';
 import 'user_avatar.dart';
+import 'zino_colors.dart';
 
 class MessagesScreen extends StatefulWidget {
   const MessagesScreen({
@@ -24,9 +25,14 @@ class MessagesScreen extends StatefulWidget {
   State<MessagesScreen> createState() => _MessagesScreenState();
 }
 
+enum _InboxFilter { all, unread }
+
 class _MessagesScreenState extends State<MessagesScreen> {
   final scroll = ScrollController();
+  final searchController = TextEditingController();
   List<ConversationItem> conversations = [];
+  _InboxFilter filter = _InboxFilter.all;
+  String filterQuery = '';
   String? nextCursor;
   bool loading = true;
   bool loadingMore = false;
@@ -47,6 +53,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
     widget.refreshSignal?.removeListener(_onRefreshSignal);
     scroll.removeListener(_onScroll);
     scroll.dispose();
+    searchController.dispose();
     super.dispose();
   }
 
@@ -146,6 +153,20 @@ class _MessagesScreenState extends State<MessagesScreen> {
     return last.isMine ? 'You: $text' : text;
   }
 
+  List<ConversationItem> get _filtered {
+    final q = filterQuery.trim().toLowerCase();
+    return conversations.where((c) {
+      if (filter == _InboxFilter.unread && c.unreadCount <= 0) return false;
+      if (q.isEmpty) return true;
+      return c.peerDisplayName.toLowerCase().contains(q) ||
+          c.peerUsername.toLowerCase().contains(q) ||
+          _preview(c).toLowerCase().contains(q);
+    }).toList();
+  }
+
+  int get _unreadThreads =>
+      conversations.where((c) => c.unreadCount > 0).length;
+
   Future<void> _openConversation(ConversationItem item) async {
     await Navigator.of(context).push(CupertinoPageRoute(
       builder: (_) => ChatScreen(
@@ -225,10 +246,150 @@ class _MessagesScreenState extends State<MessagesScreen> {
     }
   }
 
-  Widget _conversationTile(BuildContext context, ConversationItem item) {
-    final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
-    final label = CupertinoColors.label.resolveFrom(context);
-    final accent = CupertinoTheme.of(context).primaryColor;
+  Widget _composeButton(ZinoPalette palette) {
+    return Semantics(
+      button: true,
+      label: 'New message',
+      child: GestureDetector(
+        key: const ValueKey('new-message'),
+        behavior: HitTestBehavior.opaque,
+        onTap: startingChat ? null : _startNewMessage,
+        child: Container(
+          width: 34,
+          height: 34,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: palette.surfaceSubtle,
+            shape: BoxShape.circle,
+            border: Border.all(color: palette.border),
+          ),
+          child: startingChat
+              ? const CupertinoActivityIndicator(radius: 8)
+              : Icon(LucideIcons.pencil, size: 17, color: palette.text),
+        ),
+      ),
+    );
+  }
+
+  Widget _filterTabs(ZinoPalette palette) {
+    final unreadThreads = _unreadThreads;
+    Widget tab(String label, _InboxFilter value) {
+      final active = filter == value;
+      return Expanded(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => setState(() => filter = value),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 8),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: active ? palette.surface : const Color(0x00000000),
+              borderRadius: BorderRadius.circular(9),
+              boxShadow: active
+                  ? const [
+                      BoxShadow(
+                        color: Color(0x0F181224),
+                        blurRadius: 6,
+                        offset: Offset(0, 2),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: active ? palette.text : palette.textMuted,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: palette.surfaceSubtle,
+        borderRadius: BorderRadius.circular(13),
+      ),
+      child: Row(
+        children: [
+          tab('All', _InboxFilter.all),
+          const SizedBox(width: 4),
+          tab(
+            unreadThreads > 0 ? 'Unread ($unreadThreads)' : 'Unread',
+            _InboxFilter.unread,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _quickStrip(ZinoPalette palette) {
+    return SizedBox(
+      height: 76,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        itemCount: conversations.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 14),
+        itemBuilder: (context, index) {
+          final item = conversations[index];
+          final hasUnread = item.unreadCount > 0;
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _openConversation(item),
+            child: SizedBox(
+              width: 58,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(2),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: hasUnread ? ZinoPalette.coral : palette.border,
+                        width: 2,
+                      ),
+                    ),
+                    child: UserAvatar(
+                      username: item.peerUsername,
+                      avatarUrl: item.peerAvatarUrl,
+                      radius: 22,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    '@${item.peerUsername}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: hasUnread ? palette.text : palette.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _conversationRow(
+    ZinoPalette palette,
+    ConversationItem item, {
+    required bool showDivider,
+  }) {
     final unread = item.unreadCount;
     final title = item.peerDisplayName.isEmpty
         ? '@${item.peerUsername}'
@@ -238,19 +399,18 @@ class _MessagesScreenState extends State<MessagesScreen> {
       behavior: HitTestBehavior.opaque,
       onTap: () => _openConversation(item),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
         decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(
-                color: CupertinoColors.separator.resolveFrom(context)),
-          ),
+          border: showDivider
+              ? Border(bottom: BorderSide(color: palette.border))
+              : null,
         ),
         child: Row(
           children: [
             UserAvatar(
               username: item.peerUsername,
               avatarUrl: item.peerAvatarUrl,
-              radius: 24,
+              radius: 22,
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -265,9 +425,9 @@ class _MessagesScreenState extends State<MessagesScreen> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 16,
-                            fontWeight:
-                                unread > 0 ? FontWeight.w700 : FontWeight.w600,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: palette.text,
                           ),
                         ),
                       ),
@@ -275,8 +435,11 @@ class _MessagesScreenState extends State<MessagesScreen> {
                       Text(
                         relativeTime(item.updatedAt),
                         style: TextStyle(
-                          fontSize: 12,
-                          color: unread > 0 ? accent : muted,
+                          fontSize: 11,
+                          fontWeight:
+                              unread > 0 ? FontWeight.w700 : FontWeight.normal,
+                          color:
+                              unread > 0 ? ZinoPalette.coral : palette.textMuted,
                         ),
                       ),
                     ],
@@ -290,8 +453,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 14,
-                            color: unread > 0 ? label : muted,
+                            fontSize: 13,
+                            color: unread > 0 ? palette.text : palette.textMuted,
                             fontWeight:
                                 unread > 0 ? FontWeight.w600 : FontWeight.normal,
                           ),
@@ -302,19 +465,19 @@ class _MessagesScreenState extends State<MessagesScreen> {
                         Container(
                           key: ValueKey('conversation-unread-${item.id}'),
                           constraints: const BoxConstraints(
-                              minWidth: 20, minHeight: 20),
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                              minWidth: 18, minHeight: 18),
+                          padding: const EdgeInsets.symmetric(horizontal: 5),
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
-                            color: accent,
-                            borderRadius: BorderRadius.circular(10),
+                            color: ZinoPalette.coral,
+                            borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
                             unread > 99 ? '99+' : '$unread',
                             style: const TextStyle(
                               color: CupertinoColors.white,
                               fontSize: 11,
-                              fontWeight: FontWeight.w700,
+                              fontWeight: FontWeight.w800,
                             ),
                           ),
                         ),
@@ -332,117 +495,235 @@ class _MessagesScreenState extends State<MessagesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
+    final palette = ZinoPalette.of(context);
+    final topPad = MediaQuery.of(context).padding.top;
+    final items = _filtered;
+
     return CupertinoPageScaffold(
-      navigationBar: CupertinoNavigationBar(
-        middle: const Text('Messages'),
-        trailing: Semantics(
-          button: true,
-          label: 'New message',
-          child: CupertinoButton(
-            key: const ValueKey('new-message'),
-            padding: EdgeInsets.zero,
-            onPressed: startingChat ? null : _startNewMessage,
-            child: startingChat
-                ? const CupertinoActivityIndicator()
-                : const Icon(LucideIcons.pencil, size: 22),
-          ),
-        ),
-      ),
-      child: SafeArea(
-        child: CustomScrollView(
-          controller: scroll,
-          slivers: [
-            CupertinoSliverRefreshControl(
-              onRefresh: () => _load(clear: true),
+      backgroundColor: palette.phoneBg,
+      child: Column(
+        children: [
+          Container(
+            padding: EdgeInsets.fromLTRB(18, topPad + 12, 18, 12),
+            decoration: BoxDecoration(
+              color: palette.surface,
+              border: Border(bottom: BorderSide(color: palette.border)),
             ),
-            if (notice.isNotEmpty &&
-                !(loadFailed && conversations.isEmpty))
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Semantics(liveRegion: true, child: Text(notice)),
+            child: Column(
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        const ZinoMark(size: 28),
+                        const SizedBox(width: 9),
+                        Text(
+                          'Messages',
+                          style: TextStyle(
+                            fontSize: 26,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.65,
+                            color: palette.text,
+                          ),
+                        ),
+                      ],
+                    ),
+                    _composeButton(palette),
+                  ],
                 ),
-              ),
-            if (loading && conversations.isEmpty)
-              const SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(child: CupertinoActivityIndicator()),
-              )
-            else if (loadFailed && conversations.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(notice, textAlign: TextAlign.center),
-                      const SizedBox(height: 12),
-                      CupertinoButton(
-                        onPressed: () => _load(clear: true),
-                        child: const Text('Try again'),
-                      ),
-                    ],
+                const SizedBox(height: 12),
+                CupertinoTextField(
+                  controller: searchController,
+                  placeholder: 'Search messages…',
+                  placeholderStyle: TextStyle(
+                    color: palette.textMuted,
+                    fontSize: 14,
+                  ),
+                  style: TextStyle(color: palette.text, fontSize: 14),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                  prefix: Padding(
+                    padding: const EdgeInsets.only(left: 12),
+                    child: Icon(LucideIcons.search,
+                        size: 17, color: palette.textMuted),
+                  ),
+                  clearButtonMode: OverlayVisibilityMode.editing,
+                  onChanged: (value) => setState(() => filterQuery = value),
+                  decoration: BoxDecoration(
+                    color: palette.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(13),
                   ),
                 ),
-              )
-            else if (conversations.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Padding(
-                  padding: const EdgeInsets.all(32),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(LucideIcons.message_circle, size: 42),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'No messages yet',
-                        style: TextStyle(
-                            fontSize: 20, fontWeight: FontWeight.w600),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'Start a private one-to-one conversation with someone by username.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: muted),
-                      ),
-                      const SizedBox(height: 16),
-                      CupertinoButton.filled(
-                        key: const ValueKey('empty-new-message'),
-                        onPressed: startingChat ? null : _startNewMessage,
-                        child: const Text('New message'),
-                      ),
-                    ],
-                  ),
+                const SizedBox(height: 10),
+                _filterTabs(palette),
+              ],
+            ),
+          ),
+          Expanded(
+            child: CustomScrollView(
+              controller: scroll,
+              slivers: [
+                CupertinoSliverRefreshControl(
+                  onRefresh: () => _load(clear: true),
                 ),
-              )
-            else
-              SliverList(
-                delegate: SliverChildBuilderDelegate(
-                  (context, index) {
-                    if (index == conversations.length) {
-                      return Padding(
+                if (notice.isNotEmpty &&
+                    !(loadFailed && conversations.isEmpty))
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: ZinoPalette.coral.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            notice,
+                            style: const TextStyle(
+                                color: ZinoPalette.coral, fontSize: 14),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (loading && conversations.isEmpty)
+                  const SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(child: CupertinoActivityIndicator()),
+                  )
+                else if (loadFailed && conversations.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            notice,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: palette.textMuted),
+                          ),
+                          const SizedBox(height: 12),
+                          CupertinoButton(
+                            onPressed: () => _load(clear: true),
+                            child: const Text(
+                              'Try again',
+                              style: TextStyle(color: ZinoPalette.coral),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                else if (conversations.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Padding(
+                      padding: const EdgeInsets.all(32),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(LucideIcons.message_circle,
+                              size: 42, color: palette.textMuted),
+                          const SizedBox(height: 12),
+                          Text(
+                            'No messages yet',
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w700,
+                              color: palette.text,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'Start a private one-to-one conversation with someone by username.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: palette.textMuted),
+                          ),
+                          const SizedBox(height: 16),
+                          CupertinoButton(
+                            key: const ValueKey('empty-new-message'),
+                            color: ZinoPalette.coral,
+                            borderRadius: BorderRadius.circular(12),
+                            onPressed: startingChat ? null : _startNewMessage,
+                            child: const Text(
+                              'New message',
+                              style: TextStyle(
+                                color: CupertinoColors.white,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                else ...[
+                  if (conversations.length >= 2)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+                        child: _quickStrip(palette),
+                      ),
+                    ),
+                  if (items.isEmpty)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Text(
+                            filter == _InboxFilter.unread
+                                ? 'You’re all caught up.'
+                                : 'No conversations match “${filterQuery.trim()}”.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: palette.textMuted),
+                          ),
+                        ),
+                      ),
+                    )
+                  else
+                    SliverList(
+                      delegate: SliverChildBuilderDelegate(
+                        (context, index) => _conversationRow(
+                          palette,
+                          items[index],
+                          showDivider: index < items.length - 1,
+                        ),
+                        childCount: items.length,
+                      ),
+                    ),
+                  if (nextCursor != null)
+                    SliverToBoxAdapter(
+                      child: Padding(
                         padding: const EdgeInsets.all(12),
                         child: Center(
                           child: loadingMore
                               ? const CupertinoActivityIndicator()
                               : CupertinoButton(
                                   onPressed: _loadMore,
-                                  child: const Text('Load more'),
+                                  child: const Text(
+                                    'Load more',
+                                    style: TextStyle(color: ZinoPalette.coral),
+                                  ),
                                 ),
                         ),
-                      );
-                    }
-                    return _conversationTile(context, conversations[index]);
-                  },
-                  childCount:
-                      conversations.length + (nextCursor != null ? 1 : 0),
+                      ),
+                    ),
+                ],
+                SliverToBoxAdapter(
+                  child: SizedBox(
+                      height: MediaQuery.of(context).padding.bottom + 24),
                 ),
-              ),
-          ],
-        ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

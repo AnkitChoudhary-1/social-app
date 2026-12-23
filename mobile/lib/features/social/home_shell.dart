@@ -9,6 +9,7 @@ import 'feed_screen.dart';
 import 'messages_screen.dart';
 import 'notifications_screen.dart';
 import 'profile_screen.dart';
+import 'zino_colors.dart';
 
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.api});
@@ -108,6 +109,7 @@ class _HomeShellState extends State<HomeShell> {
     String label,
     ValueNotifier<int> counter,
     Key badgeKey,
+    ZinoPalette palette,
   ) {
     return Semantics(
       label: label,
@@ -120,23 +122,24 @@ class _HomeShellState extends State<HomeShell> {
             if (count > 0)
               Positioned(
                 right: -6,
-                top: -3,
+                top: -4,
                 child: Container(
                   key: badgeKey,
                   constraints:
-                      const BoxConstraints(minWidth: 14, minHeight: 14),
-                  padding: const EdgeInsets.symmetric(horizontal: 3),
+                      const BoxConstraints(minWidth: 16, minHeight: 16),
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: CupertinoColors.systemRed.resolveFrom(context),
-                    borderRadius: BorderRadius.circular(8),
+                    color: ZinoPalette.coral,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: palette.surface, width: 1.5),
                   ),
                   child: Text(
                     count > 99 ? '99+' : '$count',
                     style: const TextStyle(
                         color: CupertinoColors.white,
-                        fontSize: 9,
-                        fontWeight: FontWeight.w700),
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w800),
                   ),
                 ),
               ),
@@ -149,9 +152,14 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = ZinoPalette.of(context);
     return CupertinoTabScaffold(
       controller: tabs,
       tabBar: CupertinoTabBar(
+        backgroundColor: palette.tabBar,
+        activeColor: ZinoPalette.coral,
+        inactiveColor: palette.textMuted,
+        border: Border(top: BorderSide(color: palette.border)),
         iconSize: 22,
         height: 48,
         items: [
@@ -173,6 +181,7 @@ class _HomeShellState extends State<HomeShell> {
               'Messages',
               unreadMessages,
               const ValueKey('messages-badge'),
+              palette,
             ),
           ),
           BottomNavigationBarItem(
@@ -181,6 +190,7 @@ class _HomeShellState extends State<HomeShell> {
               'Activity',
               unreadNotifications,
               const ValueKey('activity-badge'),
+              palette,
             ),
           ),
           BottomNavigationBarItem(

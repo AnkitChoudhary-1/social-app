@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../core/social_api.dart';
@@ -9,6 +8,8 @@ import 'post_image.dart';
 import 'share_sheet.dart';
 import 'time_format.dart';
 import 'user_avatar.dart';
+import 'zino_colors.dart';
+import 'zino_like_animation.dart';
 
 class PostCard extends StatefulWidget {
   const PostCard({
@@ -46,13 +47,17 @@ class PostCard extends StatefulWidget {
   State<PostCard> createState() => _PostCardState();
 }
 
-class _PostCardState extends State<PostCard>
-    with SingleTickerProviderStateMixin {
+class _PostCardState extends State<PostCard> with TickerProviderStateMixin {
   final GlobalKey _imageKey = GlobalKey();
   final GlobalKey _likeIconKey = GlobalKey();
+  final GlobalKey _bookmarkIconKey = GlobalKey();
   late final AnimationController _heartPulse = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 240),
+    duration: const Duration(milliseconds: 360),
+  );
+  late final AnimationController _saveSnap = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 380),
   );
   Offset? _lastDoubleTapLocal;
   Offset? _lastDoubleTapGlobal;
@@ -60,6 +65,7 @@ class _PostCardState extends State<PostCard>
   @override
   void dispose() {
     _heartPulse.dispose();
+    _saveSnap.dispose();
     super.dispose();
   }
 
@@ -104,26 +110,48 @@ class _PostCardState extends State<PostCard>
     }
     var lastStart = startGlobal;
     var lastEnd = likeBox.localToGlobal(likeBox.size.center(Offset.zero));
-    late OverlayEntry entry;
-    entry = OverlayEntry(
-      builder: (_) => _FlyingHeartOverlay(
-        getStart: () {
-          final next = _currentStartGlobal(startLocal, lastStart);
-          if (next != null) lastStart = next;
-          return lastStart;
-        },
-        getEnd: () {
-          final next = _currentLikeCenterGlobal(lastEnd);
-          if (next != null) lastEnd = next;
-          return lastEnd;
-        },
-        onComplete: () {
-          entry.remove();
-          if (mounted) _heartPulse.forward(from: 0);
-        },
-      ),
+    launchZinoLikeAnimation(
+      overlay: overlay,
+      reduceMotion: MediaQuery.maybeDisableAnimationsOf(context) ?? false,
+      getStart: () {
+        final next = _currentStartGlobal(startLocal, lastStart);
+        if (next != null) lastStart = next;
+        return lastStart;
+      },
+      getEnd: () {
+        final next = _currentLikeCenterGlobal(lastEnd);
+        if (next != null) lastEnd = next;
+        return lastEnd;
+      },
+      onArrive: () {
+        if (mounted) _heartPulse.forward(from: 0);
+      },
     );
-    overlay.insert(entry);
+  }
+
+  void _handleToggleBookmark() {
+    final post = widget.post;
+    final willSave = !post.bookmarked;
+    widget.onToggleBookmark?.call(post);
+    if (!willSave) return;
+    _saveSnap.forward(from: 0);
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    final box =
+        _bookmarkIconKey.currentContext?.findRenderObject() as RenderBox?;
+    if (overlay == null || box == null || !box.hasSize) return;
+    var lastCenter = box.localToGlobal(box.size.center(Offset.zero));
+    launchZinoSaveBurst(
+      overlay: overlay,
+      reduceMotion: MediaQuery.maybeDisableAnimationsOf(context) ?? false,
+      getCenter: () {
+        final b =
+            _bookmarkIconKey.currentContext?.findRenderObject() as RenderBox?;
+        if (b != null && b.hasSize && b.attached) {
+          lastCenter = b.localToGlobal(b.size.center(Offset.zero));
+        }
+        return lastCenter;
+      },
+    );
   }
 
   void _openPostMenu() {
@@ -173,10 +201,11 @@ class _PostCardState extends State<PostCard>
   @override
   Widget build(BuildContext context) {
     final post = widget.post;
-    final label = CupertinoColors.label.resolveFrom(context);
-    final red = CupertinoColors.systemRed.resolveFrom(context);
-    final accent = CupertinoColors.activeBlue.resolveFrom(context);
-    final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
+    final palette = ZinoPalette.of(context);
+    final label = palette.text;
+    final red = zinoCoral;
+    final accent = zinoCoral;
+    final muted = palette.textMuted;
     final title = post.authorDisplayName.isEmpty
         ? '@${post.authorUsername}'
         : post.authorDisplayName;
@@ -184,6 +213,7 @@ class _PostCardState extends State<PostCard>
         !post.authorIsMe &&
         !post.authorIsFollowing;
 
+    final naturalRatio = post.naturalAspectRatio;
     final image = GestureDetector(
       key: ValueKey('open-post-${post.id}'),
       behavior: HitTestBehavior.opaque,
@@ -192,25 +222,53 @@ class _PostCardState extends State<PostCard>
           : null,
       onDoubleTapDown: _handleDoubleTapDown,
       onDoubleTap: _handleDoubleTap,
-      child: AspectRatio(
-        key: _imageKey,
-        aspectRatio: post.displayAspectRatio,
-        child: PostImage(api: widget.api, postId: post.id),
-      ),
+      child: naturalRatio != null
+          ? AspectRatio(
+              key: _imageKey,
+              aspectRatio: naturalRatio,
+              child: PostImage(
+                api: widget.api,
+                postId: post.id,
+                width: double.infinity,
+                fit: BoxFit.contain,
+              ),
+            )
+          : KeyedSubtree(
+              key: _imageKey,
+              child: PostImage(
+                api: widget.api,
+                postId: post.id,
+                width: double.infinity,
+                matchNaturalAspectRatio: true,
+              ),
+            ),
     );
 
+    final pulseCurve = CurvedAnimation(
+      parent: _heartPulse,
+      curve: Curves.easeOutCubic,
+    );
     final pulseScale = TweenSequence<double>([
-      TweenSequenceItem(tween: Tween(begin: 1.0, end: 1.32), weight: 45),
-      TweenSequenceItem(tween: Tween(begin: 1.32, end: 1.0), weight: 55),
-    ]).animate(CurvedAnimation(parent: _heartPulse, curve: Curves.easeOut));
+      TweenSequenceItem(tween: Tween(begin: 1.0, end: 1.42), weight: 35),
+      TweenSequenceItem(tween: Tween(begin: 1.42, end: 0.90), weight: 35),
+      TweenSequenceItem(tween: Tween(begin: 0.90, end: 1.0), weight: 30),
+    ]).animate(pulseCurve);
+    final pulseTurns = TweenSequence<double>([
+      TweenSequenceItem(tween: Tween(begin: 0.0, end: -6 / 360), weight: 35),
+      TweenSequenceItem(tween: Tween(begin: -6 / 360, end: 2 / 360), weight: 35),
+      TweenSequenceItem(tween: Tween(begin: 2 / 360, end: 0.0), weight: 30),
+    ]).animate(pulseCurve);
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: palette.border, width: 0.6)),
+      ),
+      padding: const EdgeInsets.only(bottom: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
+            padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
             child: Row(
               children: [
                 Expanded(
@@ -222,7 +280,7 @@ class _PostCardState extends State<PostCard>
                         UserAvatar(
                           username: post.authorUsername,
                           avatarUrl: post.authorAvatarUrl,
-                          radius: 17,
+                          radius: 19,
                         ),
                         const SizedBox(width: 10),
                         Flexible(
@@ -237,9 +295,10 @@ class _PostCardState extends State<PostCard>
                                       title,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 14,
-                                        fontWeight: FontWeight.w600,
+                                        fontWeight: FontWeight.w700,
+                                        color: label,
                                       ),
                                     ),
                                   ),
@@ -266,7 +325,7 @@ class _PostCardState extends State<PostCard>
                                             : 'Follow',
                                         style: TextStyle(
                                           fontSize: 13,
-                                          fontWeight: FontWeight.w600,
+                                          fontWeight: FontWeight.w700,
                                           color: post.authorFollowRequested
                                               ? muted
                                               : accent,
@@ -302,7 +361,7 @@ class _PostCardState extends State<PostCard>
                   child: CupertinoButton(
                     key: ValueKey('post-menu-${post.id}'),
                     padding: EdgeInsets.zero,
-                    minimumSize: const Size(38, 38),
+                    minimumSize: const Size(34, 34),
                     onPressed: _openPostMenu,
                     child: Icon(LucideIcons.ellipsis, size: 19, color: muted),
                   ),
@@ -311,8 +370,29 @@ class _PostCardState extends State<PostCard>
             ),
           ),
           image,
+          if (post.caption.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+              child: Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: '@${post.authorUsername} ',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: label,
+                      ),
+                    ),
+                    TextSpan(text: post.caption, style: TextStyle(color: label)),
+                  ],
+                ),
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13.5, height: 1.45),
+              ),
+            ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(6, 4, 6, 0),
+            padding: const EdgeInsets.fromLTRB(14, 6, 10, 0),
             child: Row(
               children: [
                 Semantics(
@@ -326,16 +406,20 @@ class _PostCardState extends State<PostCard>
                       _heartPulse.forward(from: 0);
                     },
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(8, 8, 4, 8),
-                      child: ScaleTransition(
-                        scale: pulseScale,
-                        child: SizedBox(
-                          key: _likeIconKey,
-                          width: 24,
-                          height: 24,
-                          child: post.liked
-                              ? CustomPaint(painter: _SolidHeartPainter(red))
-                              : Icon(LucideIcons.heart, size: 23, color: label),
+                      padding: const EdgeInsets.fromLTRB(0, 6, 4, 2),
+                      child: RotationTransition(
+                        turns: pulseTurns,
+                        child: ScaleTransition(
+                          scale: pulseScale,
+                          child: SizedBox(
+                            key: _likeIconKey,
+                            width: 24,
+                            height: 24,
+                            child: post.liked
+                                ? CustomPaint(painter: _SolidHeartPainter(red))
+                                : Icon(LucideIcons.heart,
+                                    size: 22, color: label),
+                          ),
                         ),
                       ),
                     ),
@@ -349,11 +433,11 @@ class _PostCardState extends State<PostCard>
                     behavior: HitTestBehavior.opaque,
                     onTap: _openLikesSheet,
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(2, 8, 10, 8),
+                      padding: const EdgeInsets.fromLTRB(2, 6, 10, 2),
                       child: Text(
                         '${post.likeCount}',
                         style: TextStyle(
-                          fontSize: 14,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w600,
                           color: post.liked ? red : label,
                         ),
@@ -364,7 +448,7 @@ class _PostCardState extends State<PostCard>
                 _PostAction(
                   key: ValueKey('comments-${post.id}'),
                   iconWidget: Icon(LucideIcons.message_circle,
-                      size: 23, color: label),
+                      size: 21, color: label),
                   color: label,
                   label: '${post.commentCount}',
                   semanticsLabel: 'Comments',
@@ -373,7 +457,7 @@ class _PostCardState extends State<PostCard>
                 const SizedBox(width: 2),
                 _PostAction(
                   key: ValueKey('share-${post.id}'),
-                  iconWidget: Icon(LucideIcons.share, size: 22, color: label),
+                  iconWidget: Icon(LucideIcons.share, size: 20, color: label),
                   color: label,
                   label: post.shareCount > 0 ? '${post.shareCount}' : '',
                   semanticsLabel: 'Share post',
@@ -383,40 +467,58 @@ class _PostCardState extends State<PostCard>
                 if (widget.onToggleBookmark != null)
                   _PostAction(
                     key: ValueKey('bookmark-${post.id}'),
-                    iconWidget: SizedBox(
-                      width: 23,
-                      height: 23,
-                      child: post.bookmarked
-                          ? CustomPaint(painter: _SolidBookmarkPainter(label))
-                          : Icon(LucideIcons.bookmark, size: 23, color: label),
+                    iconWidget: AnimatedBuilder(
+                      animation: _saveSnap,
+                      builder: (context, child) {
+                        final t = Curves.easeOutCubic.transform(_saveSnap.value);
+                        final double dy;
+                        final double sx;
+                        final double sy;
+                        if (t < 0.32) {
+                          final p = t / 0.32;
+                          dy = 3.0 * p;
+                          sx = 1.0 - 0.10 * p;
+                          sy = 1.0 + 0.24 * p;
+                        } else if (t < 0.68) {
+                          final p = (t - 0.32) / 0.36;
+                          dy = 3.0 - 5.0 * p;
+                          sx = 0.90 + 0.20 * p;
+                          sy = 1.24 - 0.32 * p;
+                        } else {
+                          final p = (t - 0.68) / 0.32;
+                          dy = -2.0 + 2.0 * p;
+                          sx = 1.10 - 0.10 * p;
+                          sy = 0.92 + 0.08 * p;
+                        }
+                        return Transform.translate(
+                          offset: Offset(0, dy),
+                          child: Transform(
+                            alignment: Alignment.topCenter,
+                            transform: Matrix4.diagonal3Values(sx, sy, 1.0),
+                            child: child,
+                          ),
+                        );
+                      },
+                      child: SizedBox(
+                        key: _bookmarkIconKey,
+                        width: 22,
+                        height: 22,
+                        child: post.bookmarked
+                            ? const CustomPaint(
+                                painter: _SolidBookmarkPainter(zinoCoral))
+                            : Icon(LucideIcons.bookmark,
+                                size: 21, color: label),
+                      ),
                     ),
-                    color: label,
+                    color: post.bookmarked ? zinoCoral : label,
                     label: '',
                     semanticsLabel:
                         post.bookmarked ? 'Remove bookmark' : 'Save post',
-                    onTap: () => widget.onToggleBookmark!(post),
+                    onTap: _handleToggleBookmark,
                   ),
               ],
             ),
           ),
-          if (post.caption.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 4, 14, 0),
-              child: Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(
-                      text: '@${post.authorUsername} ',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    TextSpan(text: post.caption),
-                  ],
-                ),
-                maxLines: 4,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 14, height: 1.3),
-              ),
-            ),
         ],
       ),
     );
@@ -468,105 +570,6 @@ class _PostAction extends StatelessWidget {
           ),
         ),
       );
-}
-
-class _FlyingHeartOverlay extends StatefulWidget {
-  const _FlyingHeartOverlay({
-    required this.getStart,
-    required this.getEnd,
-    required this.onComplete,
-  });
-
-  final Offset Function() getStart;
-  final Offset Function() getEnd;
-  final VoidCallback onComplete;
-
-  @override
-  State<_FlyingHeartOverlay> createState() => _FlyingHeartOverlayState();
-}
-
-class _FlyingHeartOverlayState extends State<_FlyingHeartOverlay>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 680),
-  )..addStatusListener((status) {
-      if (status == AnimationStatus.completed) widget.onComplete();
-    });
-
-  @override
-  void initState() {
-    super.initState();
-    _controller.forward();
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final red = CupertinoColors.systemRed.resolveFrom(context);
-    return IgnorePointer(
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, child) {
-          // Recompute both endpoints every frame so sudden scrolling keeps
-          // the heart locked onto the photo and aimed at the moving icon.
-          final start = widget.getStart();
-          final end = widget.getEnd();
-          final t = _controller.value;
-          final Offset pos;
-          final double scale;
-          final double opacity;
-          if (t < 0.34) {
-            final p = t / 0.34;
-            final pop = Curves.elasticOut.transform(p);
-            pos = start;
-            scale = 0.35 + pop * 0.95;
-            opacity = (p * 3).clamp(0.0, 1.0);
-          } else {
-            final p = Curves.easeInOutCubic.transform((t - 0.34) / 0.66);
-            final arcLift = math.sin(p * math.pi) * 34;
-            pos = Offset(
-              start.dx + (end.dx - start.dx) * p,
-              start.dy + (end.dy - start.dy) * p - arcLift,
-            );
-            scale = 1.3 - p * 0.95;
-            opacity = p > 0.85 ? (1.0 - (p - 0.85) / 0.15) : 1.0;
-          }
-          final size = 76 * scale.clamp(0.2, 1.6);
-          return Stack(
-            children: [
-              Positioned(
-                left: pos.dx - size / 2,
-                top: pos.dy - size / 2,
-                width: size,
-                height: size,
-                child: Opacity(
-                  opacity: opacity.clamp(0.0, 1.0),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      boxShadow: [
-                        BoxShadow(
-                          color: red.withValues(alpha: 0.3),
-                          blurRadius: 18,
-                          spreadRadius: 1,
-                        ),
-                      ],
-                    ),
-                    child: CustomPaint(painter: _SolidHeartPainter(red)),
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
 }
 
 class _SolidHeartPainter extends CustomPainter {

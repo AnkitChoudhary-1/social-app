@@ -12,10 +12,14 @@ class PostImage extends StatefulWidget {
     required this.api,
     required this.postId,
     this.fit = BoxFit.cover,
+    this.width,
+    this.matchNaturalAspectRatio = false,
   });
   final SocialApi api;
   final String postId;
   final BoxFit fit;
+  final double? width;
+  final bool matchNaturalAspectRatio;
 
   @override
   State<PostImage> createState() => _PostImageState();
@@ -24,6 +28,8 @@ class PostImage extends StatefulWidget {
 class _PostImageState extends State<PostImage> {
   Uint8List? _cached;
   Future<Uint8List>? _future;
+  double? _decodedRatio;
+  Uint8List? _ratioBytes;
 
   @override
   void initState() {
@@ -35,6 +41,8 @@ class _PostImageState extends State<PostImage> {
   void didUpdateWidget(covariant PostImage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.postId != widget.postId || oldWidget.api != widget.api) {
+      _decodedRatio = null;
+      _ratioBytes = null;
       _bind();
     }
   }
@@ -47,17 +55,52 @@ class _PostImageState extends State<PostImage> {
   void _retry() {
     setState(() {
       _cached = null;
+      _decodedRatio = null;
+      _ratioBytes = null;
       _future = widget.api.postImage(widget.postId);
     });
   }
 
-  Widget _image(Uint8List bytes) => Image.memory(
-        bytes,
-        fit: widget.fit,
-        gaplessPlayback: true,
-        errorBuilder: (_, __, ___) =>
-            const Center(child: Icon(LucideIcons.image)),
-      );
+  void _resolveNaturalRatio(Uint8List bytes) {
+    if (!widget.matchNaturalAspectRatio || identical(_ratioBytes, bytes)) return;
+    _ratioBytes = bytes;
+    final provider = MemoryImage(bytes);
+    final stream = provider.resolve(ImageConfiguration.empty);
+    late ImageStreamListener listener;
+    listener = ImageStreamListener(
+      (info, _) {
+        final w = info.image.width;
+        final h = info.image.height;
+        info.dispose();
+        stream.removeListener(listener);
+        if (mounted && identical(_ratioBytes, bytes) && w > 0 && h > 0) {
+          final next = w / h;
+          if (_decodedRatio != next) {
+            setState(() => _decodedRatio = next);
+          }
+        }
+      },
+      onError: (_, __) => stream.removeListener(listener),
+    );
+    stream.addListener(listener);
+  }
+
+  Widget _image(Uint8List bytes) {
+    _resolveNaturalRatio(bytes);
+    final img = Image.memory(
+      bytes,
+      width: widget.width,
+      fit: widget.matchNaturalAspectRatio ? BoxFit.contain : widget.fit,
+      gaplessPlayback: true,
+      errorBuilder: (_, __, ___) =>
+          const Center(child: Icon(LucideIcons.image)),
+    );
+    if (!widget.matchNaturalAspectRatio) return img;
+    return AspectRatio(
+      aspectRatio: _decodedRatio ?? 1.0,
+      child: img,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {

@@ -264,7 +264,7 @@ class _ZinoLogoState extends State<ZinoLogo> with TickerProviderStateMixin {
 
   Color get _eyeColor => switch (widget.surface) {
         ZinoLogoSurface.coral => const Color(0xFFDC3054),
-        ZinoLogoSurface.dark => const Color(0xFF181224),
+        ZinoLogoSurface.dark => const Color(0xFF000000),
         ZinoLogoSurface.light => const Color(0xFFFFF6F7),
       };
 
@@ -365,6 +365,50 @@ class _ZinoLogoState extends State<ZinoLogo> with TickerProviderStateMixin {
   }
 }
 
+/// Shared vector paths for the Zino speech-bubble mark (256×256 viewBox).
+abstract final class ZinoLogoPaths {
+  static final Path bubble = Path()
+    ..moveTo(94, 26)
+    ..lineTo(162, 26)
+    ..arcToPoint(const Offset(234, 98),
+        radius: const Radius.circular(72), clockwise: true)
+    ..lineTo(234, 124)
+    ..arcToPoint(const Offset(162, 196),
+        radius: const Radius.circular(72), clockwise: true)
+    ..lineTo(112, 196)
+    ..cubicTo(88, 196, 72, 210, 48, 221)
+    ..cubicTo(40, 225, 32, 220, 34, 211)
+    ..cubicTo(39, 190, 22, 170, 22, 126)
+    ..lineTo(22, 98)
+    ..arcToPoint(const Offset(94, 26),
+        radius: const Radius.circular(72), clockwise: true)
+    ..close();
+
+  static final Path leftWink = Path()
+    ..moveTo(46.06, 109.25)
+    ..arcToPoint(const Offset(117.94, 109.25),
+        radius: const Radius.circular(41.5), clockwise: true)
+    ..arcToPoint(const Offset(98.02, 120.75),
+        radius: const Radius.circular(11.5), clockwise: true)
+    ..arcToPoint(const Offset(65.98, 120.75),
+        radius: const Radius.circular(18.5), clockwise: false)
+    ..arcToPoint(const Offset(46.06, 109.25),
+        radius: const Radius.circular(11.5), clockwise: true)
+    ..close();
+
+  static final Path rightWink = Path()
+    ..moveTo(123.06, 109.25)
+    ..arcToPoint(const Offset(194.94, 109.25),
+        radius: const Radius.circular(41.5), clockwise: true)
+    ..arcToPoint(const Offset(175.02, 120.75),
+        radius: const Radius.circular(11.5), clockwise: true)
+    ..arcToPoint(const Offset(142.98, 120.75),
+        radius: const Radius.circular(18.5), clockwise: false)
+    ..arcToPoint(const Offset(123.06, 109.25),
+        radius: const Radius.circular(11.5), clockwise: true)
+    ..close();
+}
+
 class _ZinoLogoPainter extends CustomPainter {
   _ZinoLogoPainter({
     required this.bubbleColor,
@@ -388,46 +432,9 @@ class _ZinoLogoPainter extends CustomPainter {
   final double breathAngle;
   final double? ringProgress;
 
-  static final Path _bubblePath = Path()
-    ..moveTo(94, 26)
-    ..lineTo(162, 26)
-    ..arcToPoint(const Offset(234, 98),
-        radius: const Radius.circular(72), clockwise: true)
-    ..lineTo(234, 124)
-    ..arcToPoint(const Offset(162, 196),
-        radius: const Radius.circular(72), clockwise: true)
-    ..lineTo(112, 196)
-    ..cubicTo(88, 196, 72, 210, 48, 221)
-    ..cubicTo(40, 225, 32, 220, 34, 211)
-    ..cubicTo(39, 190, 22, 170, 22, 126)
-    ..lineTo(22, 98)
-    ..arcToPoint(const Offset(94, 26),
-        radius: const Radius.circular(72), clockwise: true)
-    ..close();
-
-  static final Path _leftWinkPath = Path()
-    ..moveTo(46.06, 109.25)
-    ..arcToPoint(const Offset(117.94, 109.25),
-        radius: const Radius.circular(41.5), clockwise: true)
-    ..arcToPoint(const Offset(98.02, 120.75),
-        radius: const Radius.circular(11.5), clockwise: true)
-    ..arcToPoint(const Offset(65.98, 120.75),
-        radius: const Radius.circular(18.5), clockwise: false)
-    ..arcToPoint(const Offset(46.06, 109.25),
-        radius: const Radius.circular(11.5), clockwise: true)
-    ..close();
-
-  static final Path _rightWinkPath = Path()
-    ..moveTo(123.06, 109.25)
-    ..arcToPoint(const Offset(194.94, 109.25),
-        radius: const Radius.circular(41.5), clockwise: true)
-    ..arcToPoint(const Offset(175.02, 120.75),
-        radius: const Radius.circular(11.5), clockwise: true)
-    ..arcToPoint(const Offset(142.98, 120.75),
-        radius: const Radius.circular(18.5), clockwise: false)
-    ..arcToPoint(const Offset(123.06, 109.25),
-        radius: const Radius.circular(11.5), clockwise: true)
-    ..close();
+  static final Path _bubblePath = ZinoLogoPaths.bubble;
+  static final Path _leftWinkPath = ZinoLogoPaths.leftWink;
+  static final Path _rightWinkPath = ZinoLogoPaths.rightWink;
 
   @override
   void paint(Canvas canvas, Size size) {

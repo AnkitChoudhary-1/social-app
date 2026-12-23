@@ -66,7 +66,7 @@ void main() {
       sessions: _MemStore(),
       client: MockClient((r) async {
         calls.add('${r.method} ${r.url.path}');
-        if (r.url.path == '/v1/feed') {
+        if (r.url.path == '/v1/explore') {
           return http.Response(
             jsonEncode({'posts': [_postJson(isMe: true, shareCount: 2)]}),
             200,
@@ -152,7 +152,7 @@ void main() {
       baseUri: Uri.https('example.test'),
       sessions: _MemStore(),
       client: MockClient((r) async {
-        if (r.url.path == '/v1/feed') {
+        if (r.url.path == '/v1/explore') {
           return http.Response(
             jsonEncode({'posts': [_postJson(isMe: false, shareCount: 3)]}),
             200,
@@ -230,7 +230,7 @@ void main() {
       baseUri: Uri.https('example.test'),
       sessions: _MemStore(),
       client: MockClient((r) async {
-        if (r.url.path == '/v1/feed') {
+        if (r.url.path == '/v1/explore') {
           return http.Response(
             jsonEncode({'posts': [_postJson(isMe: true, shareCount: 0)]}),
             200,
