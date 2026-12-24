@@ -1,10 +1,16 @@
 import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
+import 'post_detail_screen.dart';
+import 'post_image.dart';
 import 'time_format.dart';
+import 'user_avatar.dart';
+import 'zino_colors.dart';
 
 class ChatScreen extends StatefulWidget {
   const ChatScreen({
@@ -27,10 +33,16 @@ class ChatScreen extends StatefulWidget {
 }
 
 class _ChatScreenState extends State<ChatScreen> {
+  static const _reactionEmojis = ['❤️', '😂', '😮', '😢', '🙏', '👍'];
+
   final compose = TextEditingController();
   final scroll = ScrollController();
+  final Map<String, Uint8List> _mediaCache = {};
+  final Set<String> _mediaLoading = {};
   ConversationItem? conversation;
   List<MessageItem> messages = [];
+  MessageItem? replyingTo;
+  MessageItem? editingMessage;
   String? nextCursor;
   String notice = '';
   bool loading = true;
@@ -39,6 +51,7 @@ class _ChatScreenState extends State<ChatScreen> {
   bool polling = false;
   bool loadFailed = false;
   Timer? pollTimer;
+  Timer? typingCooldown;
 
   @override
   void initState() {
@@ -50,6 +63,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     pollTimer?.cancel();
+    typingCooldown?.cancel();
     compose.dispose();
     scroll.dispose();
     super.dispose();
@@ -79,6 +93,21 @@ class _ChatScreenState extends State<ChatScreen> {
       return -1;
     }
     return a.id.compareTo(b.id);
+  }
+
+  void _replaceMessage(MessageItem updated) {
+    final idx = messages.indexWhere((m) => m.id == updated.id);
+    if (idx >= 0) {
+      setState(() => messages[idx] = updated);
+    }
+  }
+
+  void _onComposerChanged(String text) {
+    if (text.trim().isEmpty || typingCooldown != null) return;
+    typingCooldown = Timer(const Duration(seconds: 3), () {
+      typingCooldown = null;
+    });
+    widget.api.sendTyping(widget.conversationId);
   }
 
   Future<void> _loadInitial() async {
@@ -136,47 +165,66 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _markReadIfNeeded() async {
-    if (!messages.any((message) => !message.isMine && !message.read)) return;
+  Future<void> _poll() async {
+    if (!mounted || loading || sending || polling) return;
+    polling = true;
     try {
-      await widget.api.markConversationRead(widget.conversationId);
-      if (!mounted) return;
-      setState(() {
-        messages = [
-          for (final message in messages)
-            if (!message.isMine && !message.read)
-              message.copyWith(read: true)
-            else
-              message,
-        ];
-      });
+      final page = await widget.api.messages(widget.conversationId);
+      if (!mounted || page.messages.isEmpty) return;
+      final merged = <String, MessageItem>{
+        for (final message in messages) message.id: message,
+      };
+      var added = false;
+      var updated = false;
+      for (final incoming in page.messages) {
+        final existing = merged[incoming.id];
+        if (existing == null) {
+          added = true;
+        } else if (existing.read != incoming.read ||
+            existing.body != incoming.body ||
+            existing.unsent != incoming.unsent ||
+            existing.editedAt != incoming.editedAt ||
+            existing.reactions.length != incoming.reactions.length) {
+          updated = true;
+        }
+        merged[incoming.id] = incoming;
+      }
+      if (added || updated) {
+        final sorted = merged.values.toList()..sort(_compareMessages);
+        setState(() => messages = sorted);
+        if (added) {
+          _scrollToBottom();
+          await _markReadIfNeeded();
+        }
+      }
     } on SessionExpired {
       if (mounted) widget.onSessionExpired();
     } catch (_) {
-      // Read receipts are best-effort; the next refresh retries.
+      // Transient polling errors are retried on the next interval.
+    } finally {
+      polling = false;
     }
   }
 
   Future<void> _loadEarlier() async {
     final cursor = nextCursor;
     if (cursor == null || loadingEarlier) return;
-    setState(() {
-      loadingEarlier = true;
-      notice = '';
-    });
+    setState(() => loadingEarlier = true);
     try {
-      final page =
-          await widget.api.messages(widget.conversationId, cursor: cursor);
+      final page = await widget.api.messages(
+        widget.conversationId,
+        cursor: cursor,
+      );
       if (!mounted) return;
-      final existing = messages.map((message) => message.id).toSet();
-      final older = page.messages.reversed
-          .where((message) => !existing.contains(message.id))
-          .toList();
+      final merged = <String, MessageItem>{
+        for (final message in messages) message.id: message,
+        for (final message in page.messages) message.id: message,
+      };
+      final sorted = merged.values.toList()..sort(_compareMessages);
       setState(() {
-        messages = [...older, ...messages];
+        messages = sorted;
         nextCursor = page.nextCursor;
       });
-      await _markReadIfNeeded();
     } on SessionExpired {
       if (mounted) widget.onSessionExpired();
     } on AuthException catch (e) {
@@ -190,86 +238,67 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _poll() async {
-    if (!mounted || polling || loading || loadingEarlier || sending) return;
-    polling = true;
+  Future<void> _markReadIfNeeded() async {
+    final hasUnread =
+        messages.any((message) => !message.isMine && !message.read && !message.unsent);
+    if (!hasUnread) return;
     try {
-      final page = await widget.api.messages(widget.conversationId);
+      await widget.api.markConversationRead(widget.conversationId);
       if (!mounted) return;
-      final latestById = {
-        for (final message in page.messages) message.id: message,
-      };
-      final existingIds = messages.map((message) => message.id).toSet();
-      var changed = false;
-      final merged = <MessageItem>[];
-      for (final message in messages) {
-        final latest = latestById[message.id];
-        if (latest != null && latest.read != message.read) {
-          merged.add(message.copyWith(read: latest.read));
-          changed = true;
-        } else {
-          merged.add(message);
-        }
-      }
-      var addedIncoming = false;
-      for (final message in page.messages.reversed) {
-        if (!existingIds.contains(message.id)) {
-          merged.add(message);
-          changed = true;
-          if (!message.isMine && !message.read) addedIncoming = true;
-        }
-      }
-      if (changed) {
-        merged.sort(_compareMessages);
-        final wasEmpty = messages.isEmpty;
-        setState(() {
-          messages = merged;
-          if (wasEmpty && nextCursor == null) nextCursor = page.nextCursor;
-        });
-        if (addedIncoming) {
-          _scrollToBottom();
-          await _markReadIfNeeded();
-        }
-      }
+      setState(() {
+        messages = messages
+            .map((message) => message.isMine || message.read
+                ? message
+                : message.copyWith(read: true))
+            .toList();
+      });
     } on SessionExpired {
       if (mounted) widget.onSessionExpired();
-    } on AuthException {
-      // Polling is best-effort.
-    } on SocialException catch (e) {
-      if (!mounted) return;
-      pollTimer?.cancel();
-      pollTimer = null;
-      setState(() => notice = e.message);
     } catch (_) {
-      // Transient network failures are retried by the next poll.
-    } finally {
-      polling = false;
+      // Read state is reconciled on the next load or poll.
     }
   }
 
   Future<void> _send() async {
     final body = compose.text.trim();
-    if (body.isEmpty || sending || conversation == null) return;
+    if (body.isEmpty || sending) return;
     if (body.runes.length > 2000) {
       setState(() => notice = 'Message must be 1–2,000 characters.');
       return;
     }
-    FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       sending = true;
       notice = '';
     });
     try {
-      final created =
-          await widget.api.sendMessage(widget.conversationId, body);
-      if (!mounted) return;
-      setState(() {
-        if (!messages.any((message) => message.id == created.id)) {
-          messages = [...messages, created];
-        }
-        compose.clear();
-      });
-      _scrollToBottom();
+      final editing = editingMessage;
+      if (editing != null) {
+        final updated = await widget.api.editMessage(editing.id, body);
+        if (!mounted) return;
+        _replaceMessage(updated);
+        setState(() {
+          editingMessage = null;
+          compose.clear();
+        });
+      } else {
+        final created = await widget.api.sendMessage(
+          widget.conversationId,
+          body,
+          replyToId: replyingTo?.id,
+        );
+        if (!mounted) return;
+        final merged = <String, MessageItem>{
+          for (final message in messages) message.id: message,
+          created.id: created,
+        };
+        final sorted = merged.values.toList()..sort(_compareMessages);
+        setState(() {
+          messages = sorted;
+          replyingTo = null;
+          compose.clear();
+        });
+        _scrollToBottom();
+      }
     } on SessionExpired {
       if (mounted) widget.onSessionExpired();
     } on AuthException catch (e) {
@@ -283,194 +312,839 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Widget _bubble(BuildContext context, MessageItem message) {
-    final mine = message.isMine;
-    final accent = CupertinoTheme.of(context).primaryColor;
-    final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
-    final label = CupertinoColors.label.resolveFrom(context);
-    final status = mine
-        ? (message.read ? 'Read' : 'Sent')
-        : relativeTime(message.createdAt);
-    return Align(
-      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: Column(
-        crossAxisAlignment:
-            mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-        children: [
-          Container(
-            key: ValueKey('message-${message.id}'),
-            constraints: BoxConstraints(
-              maxWidth: MediaQuery.sizeOf(context).width * 0.76,
+  Future<void> _pickAndSendPhoto() async {
+    if (sending) return;
+    try {
+      final file = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        imageQuality: 85,
+      );
+      if (file == null || !mounted) return;
+      final bytes = await file.readAsBytes();
+      setState(() {
+        sending = true;
+        notice = '';
+      });
+      final created = await widget.api.sendMediaMessage(
+        widget.conversationId,
+        imageBytes: bytes,
+        filename: file.name.isEmpty ? 'photo.jpg' : file.name,
+        caption: compose.text.trim(),
+        replyToId: replyingTo?.id,
+      );
+      if (!mounted) return;
+      _mediaCache[created.id] = bytes;
+      setState(() {
+        messages = [...messages, created]..sort(_compareMessages);
+        replyingTo = null;
+        compose.clear();
+      });
+      _scrollToBottom();
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } on SocialException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } catch (_) {
+      if (mounted) setState(() => notice = 'Could not send photo.');
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  Future<void> _toggleReaction(MessageItem message, String emoji) async {
+    if (message.unsent) return;
+    final alreadyMine =
+        message.reactions.any((r) => r.isMine && r.emoji == emoji);
+    try {
+      final updated = alreadyMine
+          ? await widget.api.removeMessageReaction(message.id)
+          : await widget.api.setMessageReaction(message.id, emoji);
+      if (mounted) _replaceMessage(updated);
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } catch (_) {
+      if (mounted) setState(() => notice = 'Could not update reaction.');
+    }
+  }
+
+  Future<void> _unsend(MessageItem message) async {
+    try {
+      final updated = await widget.api.unsendMessage(message.id);
+      if (mounted) {
+        _mediaCache.remove(message.id);
+        _replaceMessage(updated);
+      }
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } catch (_) {
+      if (mounted) setState(() => notice = 'Could not unsend message.');
+    }
+  }
+
+  void _ensureMediaLoaded(String messageId) {
+    if (_mediaCache.containsKey(messageId) || _mediaLoading.contains(messageId)) {
+      return;
+    }
+    _mediaLoading.add(messageId);
+    widget.api.messageMedia(messageId).then((bytes) {
+      if (mounted) setState(() => _mediaCache[messageId] = bytes);
+    }).catchError((_) {
+      // Allow retry later on rebuild.
+    }).whenComplete(() => _mediaLoading.remove(messageId));
+  }
+
+  bool _canEdit(MessageItem m) {
+    if (!m.isMine || m.unsent || m.messageType != 'text') return false;
+    final created = m.createdAt;
+    if (created == null) return false;
+    return DateTime.now().difference(created) < const Duration(minutes: 15);
+  }
+
+  void _showMessageActions(MessageItem message) {
+    if (message.unsent) return;
+    final palette = ZinoPalette.of(context);
+    showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: [
+            for (final emoji in _reactionEmojis)
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _toggleReaction(message, emoji);
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  child: Text(emoji, style: const TextStyle(fontSize: 24)),
+                ),
+              ),
+          ],
+        ),
+        actions: [
+          CupertinoActionSheetAction(
+            onPressed: () {
+              Navigator.pop(ctx);
+              setState(() {
+                editingMessage = null;
+                replyingTo = message;
+              });
+            },
+            child: const Text('Reply'),
+          ),
+          if (message.body.isNotEmpty)
+            CupertinoActionSheetAction(
+              onPressed: () {
+                Navigator.pop(ctx);
+                Clipboard.setData(ClipboardData(text: message.body));
+              },
+              child: const Text('Copy'),
             ),
-            margin: EdgeInsets.fromLTRB(
-                mine ? 48 : 12, 4, mine ? 12 : 48, 0),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: mine
-                  ? accent
-                  : CupertinoColors.systemGrey5.resolveFrom(context),
-              borderRadius: BorderRadius.circular(18),
+          if (_canEdit(message))
+            CupertinoActionSheetAction(
+              onPressed: () {
+                Navigator.pop(ctx);
+                setState(() {
+                  replyingTo = null;
+                  editingMessage = message;
+                  compose.text = message.body;
+                  compose.selection = TextSelection.fromPosition(
+                    TextPosition(offset: compose.text.length),
+                  );
+                });
+              },
+              child: const Text('Edit'),
             ),
-            child: Text(
-              message.body,
-              style: TextStyle(
-                fontSize: 15,
-                color: mine ? CupertinoColors.white : label,
+          if (message.isMine)
+            CupertinoActionSheetAction(
+              isDestructiveAction: true,
+              onPressed: () {
+                Navigator.pop(ctx);
+                _unsend(message);
+              },
+              child: Text(
+                'Unsend',
+                style: TextStyle(color: ZinoPalette.coral),
               ),
             ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 2, 14, 2),
-            child: Text(
-              status,
-              style: TextStyle(fontSize: 11, color: muted),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: Text(
+            'Cancel',
+            style: TextStyle(
+              fontWeight: FontWeight.w700,
+              color: palette.text,
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  void _openMediaViewer(Uint8List bytes, String caption) {
+    Navigator.of(context, rootNavigator: true).push(
+      CupertinoPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (ctx) => CupertinoPageScaffold(
+          backgroundColor: CupertinoColors.black,
+          child: Stack(
+            children: [
+              Center(
+                child: InteractiveViewer(
+                  maxScale: 4,
+                  child: Image.memory(bytes, fit: BoxFit.contain),
+                ),
+              ),
+              SafeArea(
+                child: Align(
+                  alignment: Alignment.topRight,
+                  child: CupertinoButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: const Icon(LucideIcons.x,
+                        color: CupertinoColors.white, size: 24),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _title() {
+    final current = conversation;
+    if (current == null) return 'Chat';
+    if (current.peerDisplayName.isNotEmpty) return current.peerDisplayName;
+    if (current.peerUsername.isNotEmpty) return '@${current.peerUsername}';
+    return 'Chat';
+  }
+
+  Widget _bubbleContent(
+    ZinoPalette palette,
+    MessageItem message,
+    bool showAvatar,
+    bool groupedWithPrev,
+    bool groupedWithNext,
+  ) {
+    final isMine = message.isMine;
+    final bg = message.unsent
+        ? const Color(0x00000000)
+        : (isMine
+            ? ZinoPalette.coral
+            : (palette.isDark
+                ? const Color(0xFF2C2C2E)
+                : const Color(0xFFF2ECEE)));
+    final fg = message.unsent
+        ? palette.textMuted
+        : (isMine ? CupertinoColors.white : palette.text);
+
+    final radius = BorderRadius.only(
+      topLeft: Radius.circular(!isMine && groupedWithPrev ? 6 : 18),
+      bottomLeft: Radius.circular(!isMine && groupedWithNext ? 6 : (isMine ? 18 : 6)),
+      topRight: Radius.circular(isMine && groupedWithPrev ? 6 : 18),
+      bottomRight: Radius.circular(isMine && groupedWithNext ? 6 : (!isMine ? 18 : 6)),
+    );
+
+    Widget bubble;
+    if (message.unsent) {
+      bubble = Container(
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+        decoration: BoxDecoration(
+          borderRadius: radius,
+          border: Border.all(color: palette.border),
+        ),
+        child: Text(
+          'Message unsent',
+          style: TextStyle(
+            color: palette.textMuted,
+            fontSize: 13,
+            fontStyle: FontStyle.italic,
+          ),
+        ),
+      );
+    } else if (message.messageType == 'image' && message.mediaUrl.isNotEmpty) {
+      _ensureMediaLoaded(message.id);
+      final bytes = _mediaCache[message.id];
+      bubble = GestureDetector(
+        onTap: bytes == null ? null : () => _openMediaViewer(bytes, message.body),
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 230),
+          decoration: BoxDecoration(
+            color: palette.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: palette.border),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                height: 170,
+                child: bytes != null
+                    ? Image.memory(bytes, fit: BoxFit.cover)
+                    : Container(
+                        color: palette.surfaceSubtle,
+                        alignment: Alignment.center,
+                        child: const CupertinoActivityIndicator(),
+                      ),
+              ),
+              if (message.body.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                  child: Text(
+                    message.body,
+                    style: TextStyle(color: palette.text, fontSize: 13),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    } else if (message.sharedPost != null) {
+      final sp = message.sharedPost!;
+      bubble = GestureDetector(
+        onTap: () => Navigator.of(context).push(
+          CupertinoPageRoute(
+            builder: (_) => PostDetailScreen(
+              api: widget.api,
+              postId: sp.id,
+              onSessionExpired: widget.onSessionExpired,
+            ),
+          ),
+        ),
+        child: Container(
+          width: 228,
+          decoration: BoxDecoration(
+            color: palette.surface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: palette.border),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                child: Text(
+                  '@${sp.authorUsername}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: palette.text,
+                  ),
+                ),
+              ),
+              SizedBox(
+                height: 150,
+                child: PostImage(api: widget.api, postId: sp.id, fit: BoxFit.cover),
+              ),
+              if (sp.caption.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  child: Text(
+                    sp.caption,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: palette.textMuted),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    } else {
+      bubble = Container(
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+        decoration: BoxDecoration(color: bg, borderRadius: radius),
+        child: Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(text: message.body),
+              if (message.editedAt != null)
+                TextSpan(
+                  text: '  edited',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    color: fg.withValues(alpha: 0.72),
+                  ),
+                ),
+            ],
+          ),
+          style: TextStyle(color: fg, fontSize: 14, height: 1.4),
+        ),
+      );
+    }
+
+    return Row(
+      mainAxisAlignment:
+          isMine ? MainAxisAlignment.end : MainAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        if (!isMine) ...[
+          SizedBox(
+            width: 28,
+            child: showAvatar && conversation != null
+                ? UserAvatar(
+                    username: conversation!.peerUsername,
+                    avatarUrl: conversation!.peerAvatarUrl,
+                    radius: 13,
+                  )
+                : null,
+          ),
+          const SizedBox(width: 7),
+        ],
+        Flexible(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 280),
+            child: Column(
+              crossAxisAlignment:
+                  isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+              children: [
+                if (message.replyTo != null)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: palette.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(8),
+                      border: const Border(
+                        left: BorderSide(color: ZinoPalette.coral, width: 2.5),
+                      ),
+                    ),
+                    child: Text(
+                      message.replyTo!.unsent
+                          ? 'Original message unsent'
+                          : message.replyTo!.messageType == 'image'
+                              ? 'Photo'
+                              : message.replyTo!.body,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: palette.textMuted),
+                    ),
+                  ),
+                GestureDetector(
+                  key: ValueKey('message-${message.id}'),
+                  onDoubleTap: () => _toggleReaction(message, '❤️'),
+                  onLongPress: () => _showMessageActions(message),
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      bubble,
+                      if (message.reactions.isNotEmpty)
+                        Positioned(
+                          bottom: -11,
+                          right: isMine ? 8 : null,
+                          left: isMine ? null : 8,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: palette.surface,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(color: palette.border),
+                            ),
+                            child: Text(
+                              message.reactions
+                                  .map((r) =>
+                                      r.count > 1 ? '${r.emoji}${r.count}' : r.emoji)
+                                  .join(' '),
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _messageBubble(ZinoPalette palette, int index) {
+    final message = messages[index];
+    final prev = index > 0 ? messages[index - 1] : null;
+    final next = index < messages.length - 1 ? messages[index + 1] : null;
+    final groupedWithPrev = prev != null && prev.isMine == message.isMine;
+    final groupedWithNext = next != null && next.isMine == message.isMine;
+    final isLastOutgoing = message.isMine &&
+        index == messages.lastIndexWhere((item) => item.isMine);
+    final hasReact = message.reactions.isNotEmpty;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        12,
+        groupedWithPrev ? 2 : 6,
+        12,
+        hasReact ? 16 : (groupedWithNext ? 2 : 6),
+      ),
+      child: Column(
+        crossAxisAlignment:
+            message.isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        children: [
+          _bubbleContent(
+            palette,
+            message,
+            !message.isMine && !groupedWithNext,
+            groupedWithPrev,
+            groupedWithNext,
+          ),
+          if (isLastOutgoing || !groupedWithNext)
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                message.isMine ? 0 : 35,
+                hasReact ? 14 : 3,
+                4,
+                0,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    relativeTime(message.createdAt),
+                    style: TextStyle(fontSize: 10.5, color: palette.textMuted),
+                  ),
+                  if (isLastOutgoing) ...[
+                    Text(
+                      ' · ',
+                      style:
+                          TextStyle(fontSize: 10.5, color: palette.textMuted),
+                    ),
+                    Text(
+                      message.read ? 'Read' : 'Sent',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: message.read
+                            ? ZinoPalette.coral
+                            : palette.textMuted,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
         ],
       ),
     );
   }
 
-  Widget _buildBody(BuildContext context, ConversationItem? current) {
+  Widget _body(ZinoPalette palette) {
     if (loading && messages.isEmpty) {
       return const Center(child: CupertinoActivityIndicator());
     }
-    if (loadFailed) {
+    if (loadFailed && messages.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                notice.isEmpty
-                    ? 'Could not load this conversation.'
-                    : notice,
-                textAlign: TextAlign.center,
-              ),
+              Text(notice,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: palette.textMuted)),
               const SizedBox(height: 12),
               CupertinoButton(
-                onPressed: loading ? null : _loadInitial,
-                child: const Text('Try again'),
+                onPressed: _loadInitial,
+                child: const Text(
+                  'Try again',
+                  style: TextStyle(color: ZinoPalette.coral),
+                ),
               ),
             ],
           ),
         ),
       );
     }
-    final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
-    return ListView(
+    if (messages.isEmpty) {
+      final peerName = conversation?.peerUsername ?? '';
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Text(
+            peerName.isEmpty
+                ? 'Say hello to start this conversation.'
+                : 'Say hello to @$peerName.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: palette.textMuted),
+          ),
+        ),
+      );
+    }
+    final showEarlier = nextCursor != null;
+    return ListView.builder(
       controller: scroll,
-      padding: const EdgeInsets.only(top: 8, bottom: 16),
-      children: [
-        if (nextCursor != null)
-          Center(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      itemCount: messages.length + (showEarlier ? 1 : 0),
+      itemBuilder: (context, index) {
+        if (showEarlier && index == 0) {
+          return Center(
             child: CupertinoButton(
               key: const ValueKey('load-earlier-messages'),
               onPressed: loadingEarlier ? null : _loadEarlier,
               child: loadingEarlier
                   ? const CupertinoActivityIndicator()
-                  : const Text('Load earlier messages'),
+                  : const Text(
+                      'Load earlier messages',
+                      style: TextStyle(color: ZinoPalette.coral),
+                    ),
             ),
-          ),
-        if (messages.isEmpty)
-          Padding(
-            padding: const EdgeInsets.all(32),
-            child: Center(
-              child: Text(
-                current == null
-                    ? 'No messages yet.'
-                    : 'Say hello to @${current.peerUsername}.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: muted),
-              ),
-            ),
-          ),
-        for (final message in messages) _bubble(context, message),
-      ],
+          );
+        }
+        return _messageBubble(palette, showEarlier ? index - 1 : index);
+      },
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final current = conversation;
-    final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
-    final title = current == null
-        ? 'Chat'
-        : current.peerDisplayName.isEmpty
-            ? '@${current.peerUsername}'
-            : current.peerDisplayName;
+    final palette = ZinoPalette.of(context);
+    final topPad = MediaQuery.of(context).padding.top;
+    final peer = conversation;
+    final bannerMsg = editingMessage ?? replyingTo;
+
     return CupertinoPageScaffold(
-      navigationBar: CupertinoNavigationBar(
-        middle: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-            if (current != null && current.peerDisplayName.isNotEmpty)
-              Text(
-                '@${current.peerUsername}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11, color: muted),
-              ),
-          ],
-        ),
-      ),
-      child: SafeArea(
-        child: Padding(
-          padding:
-              EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-          child: Column(
-            children: [
-              if (notice.isNotEmpty && !loadFailed)
-                Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Semantics(liveRegion: true, child: Text(notice)),
-                ),
-              Expanded(child: _buildBody(context, current)),
-              Container(
-                padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-                decoration: BoxDecoration(
-                  border: Border(
-                    top: BorderSide(
-                        color: CupertinoColors.separator.resolveFrom(context)),
+      backgroundColor: palette.phoneBg,
+      child: Column(
+        children: [
+          Container(
+            padding: EdgeInsets.fromLTRB(14, topPad + 10, 14, 10),
+            decoration: BoxDecoration(
+              color: palette.surface,
+              border: Border(bottom: BorderSide(color: palette.border)),
+            ),
+            child: Row(
+              children: [
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => Navigator.of(context).maybePop(),
+                  child: Container(
+                    width: 34,
+                    height: 34,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: palette.surfaceSubtle,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: palette.border),
+                    ),
+                    child: Icon(LucideIcons.chevron_left,
+                        size: 18, color: palette.text),
                   ),
                 ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
+                const SizedBox(width: 10),
+                if (peer != null) ...[
+                  UserAvatar(
+                    username: peer.peerUsername,
+                    avatarUrl: peer.peerAvatarUrl,
+                    radius: 19,
+                  ),
+                  const SizedBox(width: 10),
+                ],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _title(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: palette.text,
+                        ),
+                      ),
+                      if (peer != null && peer.peerUsername.isNotEmpty)
+                        Text(
+                          '@${peer.peerUsername}',
+                          style:
+                              TextStyle(fontSize: 12, color: palette.textMuted),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (notice.isNotEmpty && !(loadFailed && messages.isEmpty))
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              child: Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: ZinoPalette.coral.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    notice,
+                    style:
+                        const TextStyle(color: ZinoPalette.coral, fontSize: 13),
+                  ),
+                ),
+              ),
+            ),
+          Expanded(child: _body(palette)),
+          Container(
+            padding: EdgeInsets.fromLTRB(
+              12,
+              8,
+              12,
+              10 +
+                  MediaQuery.of(context).padding.bottom +
+                  MediaQuery.of(context).viewInsets.bottom,
+            ),
+            decoration: BoxDecoration(
+              color: palette.surface,
+              border: Border(top: BorderSide(color: palette.border)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (bannerMsg != null)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    decoration: BoxDecoration(
+                      color: palette.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(10),
+                      border: const Border(
+                        left: BorderSide(color: ZinoPalette.coral, width: 3),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                editingMessage != null
+                                    ? 'Editing message'
+                                    : (bannerMsg.isMine
+                                        ? 'Replying to yourself'
+                                        : 'Replying to ${_title()}'),
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: ZinoPalette.coral,
+                                ),
+                              ),
+                              Text(
+                                bannerMsg.messageType == 'image'
+                                    ? 'Photo'
+                                    : bannerMsg.body,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: palette.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        GestureDetector(
+                          onTap: () => setState(() {
+                            replyingTo = null;
+                            if (editingMessage != null) {
+                              editingMessage = null;
+                              compose.clear();
+                            }
+                          }),
+                          child: Icon(LucideIcons.x,
+                              size: 16, color: palette.textMuted),
+                        ),
+                      ],
+                    ),
+                  ),
+                Row(
                   children: [
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: sending ? null : _pickAndSendPhoto,
+                      child: Container(
+                        width: 36,
+                        height: 36,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: palette.surfaceSubtle,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: palette.border),
+                        ),
+                        child: Icon(LucideIcons.camera,
+                            size: 17, color: palette.text),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: CupertinoTextField(
                         key: const ValueKey('message-input'),
                         controller: compose,
-                        enabled: !sending && current != null && !loadFailed,
+                        enabled: !sending,
+                        placeholder: 'Message…',
+                        placeholderStyle: TextStyle(
+                          color: palette.textMuted,
+                          fontSize: 14,
+                        ),
+                        style: TextStyle(color: palette.text, fontSize: 14),
                         minLines: 1,
                         maxLines: 4,
                         maxLength: 2000,
-                        placeholder: 'Message…',
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 10),
+                            horizontal: 14, vertical: 10),
                         textInputAction: TextInputAction.send,
+                        onChanged: _onComposerChanged,
                         onSubmitted: (_) => _send(),
+                        decoration: BoxDecoration(
+                          color: palette.phoneBg,
+                          borderRadius: BorderRadius.circular(22),
+                          border: Border.all(color: palette.border),
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 4),
-                    CupertinoButton(
+                    const SizedBox(width: 8),
+                    GestureDetector(
                       key: const ValueKey('send-message'),
-                      padding: const EdgeInsets.all(10),
-                      onPressed: sending || current == null || loadFailed
-                          ? null
-                          : _send,
-                      child: sending
-                          ? const CupertinoActivityIndicator()
-                          : const Icon(LucideIcons.send),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: sending ? null : _send,
+                      child: Container(
+                        width: 40,
+                        height: 40,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: sending
+                              ? ZinoPalette.coral.withValues(alpha: 0.55)
+                              : ZinoPalette.coral,
+                          shape: BoxShape.circle,
+                        ),
+                        child: sending
+                            ? const CupertinoActivityIndicator(
+                                color: CupertinoColors.white, radius: 8)
+                            : const Icon(LucideIcons.send,
+                                size: 17, color: CupertinoColors.white),
+                      ),
                     ),
                   ],
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
+        ],
       ),
     );
   }

@@ -370,27 +370,6 @@ class _PostCardState extends State<PostCard> with TickerProviderStateMixin {
             ),
           ),
           image,
-          if (post.caption.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
-              child: Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(
-                      text: '@${post.authorUsername} ',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: label,
-                      ),
-                    ),
-                    TextSpan(text: post.caption, style: TextStyle(color: label)),
-                  ],
-                ),
-                maxLines: 4,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13.5, height: 1.45),
-              ),
-            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 6, 10, 0),
             child: Row(
@@ -519,6 +498,27 @@ class _PostCardState extends State<PostCard> with TickerProviderStateMixin {
               ],
             ),
           ),
+          if (post.caption.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+              child: Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: '@${post.authorUsername} ',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: label,
+                      ),
+                    ),
+                    TextSpan(text: post.caption, style: TextStyle(color: label)),
+                  ],
+                ),
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13.5, height: 1.45),
+              ),
+            ),
         ],
       ),
     );

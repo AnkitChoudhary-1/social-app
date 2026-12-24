@@ -351,8 +351,8 @@ class SocialNotification {
 }
 
 class MessagePreview {
-  final String id, body, senderId;
-  final bool isMine, read;
+  final String id, body, senderId, messageType;
+  final bool isMine, read, unsent;
   final DateTime? createdAt;
 
   const MessagePreview({
@@ -361,6 +361,8 @@ class MessagePreview {
     required this.senderId,
     required this.isMine,
     required this.read,
+    this.messageType = 'text',
+    this.unsent = false,
     this.createdAt,
   });
 
@@ -368,6 +370,8 @@ class MessagePreview {
         id: json['id'] as String? ?? '',
         body: json['body'] as String? ?? '',
         senderId: json['sender_id'] as String? ?? '',
+        messageType: json['message_type'] as String? ?? 'text',
+        unsent: json['unsent'] == true,
         isMine: json['is_mine'] == true,
         read: json['read'] == true,
         createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
@@ -428,36 +432,147 @@ class ConversationPage {
       );
 }
 
+class MessageReactionItem {
+  final String emoji;
+  final int count;
+  final bool isMine;
+
+  const MessageReactionItem({
+    required this.emoji,
+    required this.count,
+    this.isMine = false,
+  });
+
+  factory MessageReactionItem.fromJson(Map<String, dynamic> json) =>
+      MessageReactionItem(
+        emoji: json['emoji'] as String? ?? '',
+        count: (json['count'] as num?)?.toInt() ?? 0,
+        isMine: json['is_mine'] == true,
+      );
+}
+
+class MessageReplyPreview {
+  final String id, senderId, body, messageType;
+  final bool unsent;
+
+  const MessageReplyPreview({
+    required this.id,
+    required this.senderId,
+    required this.body,
+    this.messageType = 'text',
+    this.unsent = false,
+  });
+
+  factory MessageReplyPreview.fromJson(Map<String, dynamic> json) =>
+      MessageReplyPreview(
+        id: json['id'] as String? ?? '',
+        senderId: json['sender_id'] as String? ?? '',
+        body: json['body'] as String? ?? '',
+        messageType: json['message_type'] as String? ?? 'text',
+        unsent: json['unsent'] == true,
+      );
+}
+
+class MessageSharedPostPreview {
+  final String id, authorUsername, authorDisplayName, caption, imageUrl;
+
+  const MessageSharedPostPreview({
+    required this.id,
+    required this.authorUsername,
+    required this.authorDisplayName,
+    required this.caption,
+    required this.imageUrl,
+  });
+
+  factory MessageSharedPostPreview.fromJson(Map<String, dynamic> json) =>
+      MessageSharedPostPreview(
+        id: json['id'] as String? ?? '',
+        authorUsername: json['author_username'] as String? ?? '',
+        authorDisplayName: json['author_display_name'] as String? ?? '',
+        caption: json['caption'] as String? ?? '',
+        imageUrl: json['image_url'] as String? ?? '',
+      );
+}
+
 class MessageItem {
-  final String id, conversationId, senderId, body;
-  final bool read, isMine;
-  final DateTime? createdAt;
+  final String id, conversationId, senderId, messageType, body, mediaUrl;
+  final int mediaWidth, mediaHeight;
+  final MessageReplyPreview? replyTo;
+  final MessageSharedPostPreview? sharedPost;
+  final List<MessageReactionItem> reactions;
+  final DateTime? editedAt, createdAt;
+  final bool read, isMine, unsent;
 
   const MessageItem({
     required this.id,
     required this.conversationId,
     required this.senderId,
     required this.body,
+    this.messageType = 'text',
+    this.mediaUrl = '',
+    this.mediaWidth = 0,
+    this.mediaHeight = 0,
+    this.replyTo,
+    this.sharedPost,
+    this.reactions = const [],
+    this.editedAt,
+    this.unsent = false,
     this.read = false,
     this.isMine = false,
     this.createdAt,
   });
 
-  factory MessageItem.fromJson(Map<String, dynamic> json) => MessageItem(
-        id: json['id'] as String? ?? '',
-        conversationId: json['conversation_id'] as String? ?? '',
-        senderId: json['sender_id'] as String? ?? '',
-        body: json['body'] as String? ?? '',
-        read: json['read'] == true,
-        isMine: json['is_mine'] == true,
-        createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
-      );
+  factory MessageItem.fromJson(Map<String, dynamic> json) {
+    final reply = json['reply_to'];
+    final shared = json['shared_post'];
+    return MessageItem(
+      id: json['id'] as String? ?? '',
+      conversationId: json['conversation_id'] as String? ?? '',
+      senderId: json['sender_id'] as String? ?? '',
+      messageType: json['message_type'] as String? ?? 'text',
+      body: json['body'] as String? ?? '',
+      mediaUrl: json['media_url'] as String? ?? '',
+      mediaWidth: (json['media_width'] as num?)?.toInt() ?? 0,
+      mediaHeight: (json['media_height'] as num?)?.toInt() ?? 0,
+      replyTo: reply is Map<String, dynamic>
+          ? MessageReplyPreview.fromJson(reply)
+          : null,
+      sharedPost: shared is Map<String, dynamic>
+          ? MessageSharedPostPreview.fromJson(shared)
+          : null,
+      reactions: ((json['reactions'] as List?) ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(MessageReactionItem.fromJson)
+          .toList(),
+      editedAt: DateTime.tryParse(json['edited_at'] as String? ?? ''),
+      unsent: json['unsent'] == true,
+      read: json['read'] == true,
+      isMine: json['is_mine'] == true,
+      createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
+    );
+  }
 
-  MessageItem copyWith({bool? read}) => MessageItem(
+  MessageItem copyWith({
+    bool? read,
+    String? body,
+    DateTime? editedAt,
+    bool? unsent,
+    List<MessageReactionItem>? reactions,
+  }) =>
+      MessageItem(
         id: id,
         conversationId: conversationId,
         senderId: senderId,
-        body: body,
+        messageType: messageType,
+        body: body ?? this.body,
+        mediaUrl: mediaUrl,
+        mediaWidth: mediaWidth,
+        mediaHeight: mediaHeight,
+        replyTo: replyTo,
+        sharedPost: sharedPost,
+        reactions: reactions ?? this.reactions,
+        editedAt: editedAt ?? this.editedAt,
+        unsent: unsent ?? this.unsent,
         read: read ?? this.read,
         isMine: isMine,
         createdAt: createdAt,
@@ -728,12 +843,99 @@ class SocialApi {
     return MessagePage.fromJson(_expect(response, 200));
   }
 
-  Future<MessageItem> sendMessage(String conversationId, String body) async {
+  Future<MessageItem> sendMessage(
+    String conversationId,
+    String body, {
+    String? replyToId,
+  }) async {
+    final payload = <String, dynamic>{'body': body};
+    if (replyToId != null && replyToId.isNotEmpty) {
+      payload['reply_to_id'] = replyToId;
+    }
     final response = await auth.authorizedRequest(
         'POST',
         '/v1/conversations/${Uri.encodeComponent(conversationId)}/messages',
-        bodyBytes: utf8.encode(jsonEncode({'body': body})));
+        bodyBytes: utf8.encode(jsonEncode(payload)));
     return MessageItem.fromJson(_expect(response, 201));
+  }
+
+  Future<MessageItem> sendMediaMessage(
+    String conversationId, {
+    required Uint8List imageBytes,
+    required String filename,
+    String caption = '',
+    String? replyToId,
+  }) async {
+    final fields = <String, String>{};
+    if (caption.trim().isNotEmpty) fields['caption'] = caption.trim();
+    if (replyToId != null && replyToId.isNotEmpty) {
+      fields['reply_to_id'] = replyToId;
+    }
+    final response = await auth.authorizedMultipart(
+      '/v1/conversations/${Uri.encodeComponent(conversationId)}/media',
+      fields: fields,
+      fileField: 'image',
+      fileBytes: imageBytes,
+      filename: filename,
+    );
+    return MessageItem.fromJson(_expect(response, 201));
+  }
+
+  Future<Uint8List> messageMedia(String messageId) async {
+    final response = await auth.authorizedRequest(
+      'GET',
+      '/v1/messages/${Uri.encodeComponent(messageId)}/media',
+    );
+    if (response.statusCode != 200) {
+      _expect(response, 200);
+    }
+    return response.bodyBytes;
+  }
+
+  Future<MessageItem> editMessage(String messageId, String body) async {
+    final response = await auth.authorizedRequest(
+      'PATCH',
+      '/v1/messages/${Uri.encodeComponent(messageId)}',
+      bodyBytes: utf8.encode(jsonEncode({'body': body})),
+    );
+    return MessageItem.fromJson(_expect(response, 200));
+  }
+
+  Future<MessageItem> unsendMessage(String messageId) async {
+    final response = await auth.authorizedRequest(
+      'DELETE',
+      '/v1/messages/${Uri.encodeComponent(messageId)}',
+    );
+    return MessageItem.fromJson(_expect(response, 200));
+  }
+
+  Future<MessageItem> setMessageReaction(
+      String messageId, String emoji) async {
+    final response = await auth.authorizedRequest(
+      'PUT',
+      '/v1/messages/${Uri.encodeComponent(messageId)}/reaction',
+      bodyBytes: utf8.encode(jsonEncode({'emoji': emoji})),
+    );
+    return MessageItem.fromJson(_expect(response, 200));
+  }
+
+  Future<MessageItem> removeMessageReaction(String messageId) async {
+    final response = await auth.authorizedRequest(
+      'DELETE',
+      '/v1/messages/${Uri.encodeComponent(messageId)}/reaction',
+    );
+    return MessageItem.fromJson(_expect(response, 200));
+  }
+
+  Future<void> sendTyping(String conversationId) async {
+    try {
+      await auth.authorizedRequest(
+        'POST',
+        '/v1/conversations/${Uri.encodeComponent(conversationId)}/typing',
+      );
+    } catch (_) {
+      // Best-effort ephemeral typing indicator.
+    }
   }
 
   Future<void> markConversationRead(String conversationId) async {

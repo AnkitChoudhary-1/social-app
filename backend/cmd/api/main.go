@@ -37,6 +37,7 @@ type server struct {
 	logger     *slog.Logger
 	auth       *auth.Service
 	social     *social.Service
+	events     *eventHub
 	mailer     auth.Mailer
 	trustProxy bool
 }
@@ -52,7 +53,7 @@ type apiError struct {
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	s := &server{logger: logger, trustProxy: os.Getenv("TRUST_PROXY") == "1"}
+	s := &server{logger: logger, events: newEventHub(), trustProxy: os.Getenv("TRUST_PROXY") == "1"}
 	resendKey := os.Getenv("RESEND_API_KEY")
 	from := os.Getenv("RESEND_FROM")
 	if resendKey == "" {
@@ -149,13 +150,21 @@ func main() {
 	mux.HandleFunc("GET /v1/notifications", s.notifications)
 	mux.HandleFunc("GET /v1/notifications/unread-count", s.unreadNotificationCount)
 	mux.HandleFunc("POST /v1/notifications/read", s.markNotificationsRead)
+	mux.HandleFunc("GET /v1/events", s.streamEvents)
 	mux.HandleFunc("GET /v1/conversations", s.conversations)
 	mux.HandleFunc("GET /v1/conversations/unread-count", s.unreadMessages)
 	mux.HandleFunc("POST /v1/conversations", s.createConversation)
 	mux.HandleFunc("GET /v1/conversations/{id}", s.conversation)
 	mux.HandleFunc("GET /v1/conversations/{id}/messages", s.messages)
 	mux.HandleFunc("POST /v1/conversations/{id}/messages", s.sendMessage)
+	mux.HandleFunc("POST /v1/conversations/{id}/media", s.sendMediaMessage)
 	mux.HandleFunc("POST /v1/conversations/{id}/read", s.markConversationRead)
+	mux.HandleFunc("POST /v1/conversations/{id}/typing", s.typingIndicator)
+	mux.HandleFunc("GET /v1/messages/{id}/media", s.messageMedia)
+	mux.HandleFunc("PATCH /v1/messages/{id}", s.editMessage)
+	mux.HandleFunc("DELETE /v1/messages/{id}", s.unsendMessage)
+	mux.HandleFunc("PUT /v1/messages/{id}/reaction", s.setMessageReaction)
+	mux.HandleFunc("DELETE /v1/messages/{id}/reaction", s.removeMessageReaction)
 	addr := os.Getenv("LISTEN_ADDR")
 	if addr == "" {
 		addr = ":8080"

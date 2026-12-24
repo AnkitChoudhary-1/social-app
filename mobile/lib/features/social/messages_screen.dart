@@ -149,6 +149,10 @@ class _MessagesScreenState extends State<MessagesScreen> {
   String _preview(ConversationItem item) {
     final last = item.lastMessage;
     if (last == null) return 'No messages yet';
+    if (last.unsent) return 'Message unsent';
+    if (last.messageType == 'image' && last.body.trim().isEmpty) {
+      return last.isMine ? 'You sent a photo' : 'Sent a photo';
+    }
     final text = last.body.replaceAll(RegExp(r'\s+'), ' ').trim();
     return last.isMine ? 'You: $text' : text;
   }

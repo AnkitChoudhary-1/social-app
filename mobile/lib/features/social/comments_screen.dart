@@ -4,6 +4,7 @@ import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import 'time_format.dart';
 import 'user_avatar.dart';
+import 'zino_colors.dart';
 
 class CommentsScreen extends StatefulWidget {
   const CommentsScreen({
@@ -45,6 +46,8 @@ class CommentsScreen extends StatefulWidget {
 }
 
 class _CommentsScreenState extends State<CommentsScreen> {
+  static const _quickReplies = ['Nice shot', 'Love this', 'So good', 'Clean'];
+
   final compose = TextEditingController();
   late final ScrollController scroll =
       widget.sheetScrollController ?? ScrollController();
@@ -224,158 +227,340 @@ class _CommentsScreenState extends State<CommentsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final muted = CupertinoColors.secondaryLabel.resolveFrom(context);
+    final palette = ZinoPalette.of(context);
+    final isSheet = widget.sheetScrollController != null;
+    final topPad = isSheet ? 0.0 : MediaQuery.of(context).padding.top;
+
     return CupertinoPageScaffold(
-      navigationBar: CupertinoNavigationBar(
-        middle: Column(
-          mainAxisSize: MainAxisSize.min,
+      backgroundColor: palette.surface,
+      child: Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(context).viewInsets.bottom,
+        ),
+        child: Column(
           children: [
             Container(
-              width: 36,
-              height: 4,
-              margin: const EdgeInsets.only(bottom: 4),
+              padding:
+                  EdgeInsets.fromLTRB(18, topPad + (isSheet ? 10 : 12), 16, 12),
               decoration: BoxDecoration(
-                color: CupertinoColors.systemGrey3.resolveFrom(context),
-                borderRadius: BorderRadius.circular(2),
+                color: palette.surface,
+                border: Border(bottom: BorderSide(color: palette.border)),
+              ),
+              child: Column(
+                children: [
+                  if (isSheet)
+                    Container(
+                      width: 38,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 10),
+                      decoration: BoxDecoration(
+                        color: palette.border,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  Row(
+                    children: [
+                      Text(
+                        'Comments',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.3,
+                          color: palette.text,
+                        ),
+                      ),
+                      if (count > 0) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          '· $count',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: palette.textMuted,
+                          ),
+                        ),
+                      ],
+                      const Spacer(),
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => Navigator.of(context).maybePop(),
+                        child: Container(
+                          width: 32,
+                          height: 32,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: palette.surfaceSubtle,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: palette.border),
+                          ),
+                          child: Icon(LucideIcons.x,
+                              size: 16, color: palette.textMuted),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
-            const Text('Comments'),
-          ],
-        ),
-      ),
-      child: SafeArea(
-        child: Padding(
-          padding:
-              EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-          child: Column(
-            children: [
-              if (notice.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Semantics(liveRegion: true, child: Text(notice)),
+            if (notice.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+                child: Container(
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: ZinoPalette.coral.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      notice,
+                      style: const TextStyle(
+                          color: ZinoPalette.coral, fontSize: 13.5),
+                    ),
+                  ),
                 ),
-              Expanded(
-                child: loading && comments.isEmpty
-                    ? const Center(child: CupertinoActivityIndicator())
-                    : comments.isEmpty
-                        ? Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Text(
-                                'No comments yet. Start the conversation.',
-                                style: TextStyle(color: muted),
-                              ),
+              ),
+            Expanded(
+              child: loading && comments.isEmpty
+                  ? const Center(child: CupertinoActivityIndicator())
+                  : comments.isEmpty
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Text(
+                              'No comments yet. Start the conversation.',
+                              style: TextStyle(color: palette.textMuted),
                             ),
-                          )
-                        : ListView.separated(
-                            controller: scroll,
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            itemCount: comments.length + (nextCursor == null ? 0 : 1),
-                            separatorBuilder: (_, __) => const SizedBox(height: 2),
-                            itemBuilder: (context, index) {
-                              if (index == comments.length) {
-                                return Padding(
-                                  padding: const EdgeInsets.all(12),
+                          ),
+                        )
+                      : ListView.builder(
+                          controller: scroll,
+                          padding: const EdgeInsets.fromLTRB(16, 10, 8, 12),
+                          itemCount:
+                              comments.length + (nextCursor == null ? 0 : 1),
+                          itemBuilder: (context, index) {
+                            if (index == comments.length) {
+                              return Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Center(
                                   child: CupertinoButton(
                                     onPressed: loadingMore ? null : _loadMore,
                                     child: loadingMore
                                         ? const CupertinoActivityIndicator()
-                                        : const Text('Load more'),
-                                  ),
-                                );
-                              }
-                              final comment = comments[index];
-                              return Padding(
-                                padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
-                                child: Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    UserAvatar(username: comment.authorUsername, radius: 16),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Row(
-                                            children: [
-                                              Expanded(
-                                                child: Text(
-                                                  comment.authorDisplayName.isEmpty
-                                                      ? '@${comment.authorUsername}'
-                                                      : '${comment.authorDisplayName}  @${comment.authorUsername}',
-                                                  style: const TextStyle(
-                                                      fontWeight: FontWeight.w600,
-                                                      fontSize: 14),
-                                                ),
-                                              ),
-                                              Text(relativeTime(comment.createdAt),
-                                                  style: TextStyle(color: muted, fontSize: 12)),
-                                            ],
+                                        : const Text(
+                                            'Load more',
+                                            style: TextStyle(
+                                                color: ZinoPalette.coral),
                                           ),
-                                          const SizedBox(height: 2),
-                                          Text(comment.body),
-                                        ],
-                                      ),
-                                    ),
-                                    if (comment.isMine)
-                                      GestureDetector(
-                                        key: ValueKey('delete-comment-${comment.id}'),
-                                        behavior: HitTestBehavior.opaque,
-                                        onTap: () => _delete(comment),
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(8),
-                                          child: Icon(LucideIcons.trash,
-                                              size: 18, color: muted),
-                                        ),
-                                      )
-                                    else
-                                      const SizedBox(width: 8),
-                                  ],
+                                  ),
                                 ),
                               );
-                            },
-                          ),
+                            }
+                            final comment = comments[index];
+                            final isAuthor = comment.authorUsername ==
+                                widget.post.authorUsername;
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  UserAvatar(
+                                    username: comment.authorUsername,
+                                    radius: 17,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Flexible(
+                                              child: Text(
+                                                comment.authorDisplayName.isEmpty
+                                                    ? '@${comment.authorUsername}'
+                                                    : comment.authorDisplayName,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.w700,
+                                                  fontSize: 13,
+                                                  color: palette.text,
+                                                ),
+                                              ),
+                                            ),
+                                            if (isAuthor) ...[
+                                              const SizedBox(width: 6),
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        horizontal: 6,
+                                                        vertical: 1),
+                                                decoration: BoxDecoration(
+                                                  color: ZinoPalette.coral
+                                                      .withValues(alpha: 0.12),
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                          999),
+                                                ),
+                                                child: const Text(
+                                                  'Author',
+                                                  style: TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: ZinoPalette.coral,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                            const SizedBox(width: 6),
+                                            Text(
+                                              relativeTime(comment.createdAt),
+                                              style: TextStyle(
+                                                color: palette.textMuted,
+                                                fontSize: 11.5,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          comment.body,
+                                          style: TextStyle(
+                                            fontSize: 13.5,
+                                            height: 1.4,
+                                            color: palette.text,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (comment.isMine)
+                                    GestureDetector(
+                                      key: ValueKey(
+                                          'delete-comment-${comment.id}'),
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () => _delete(comment),
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(8),
+                                        child: Icon(LucideIcons.trash,
+                                            size: 16, color: palette.textMuted),
+                                      ),
+                                    )
+                                  else
+                                    const SizedBox(width: 8),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+            ),
+            Container(
+              padding: EdgeInsets.fromLTRB(
+                  14, 8, 14, 12 + MediaQuery.of(context).padding.bottom),
+              decoration: BoxDecoration(
+                color: palette.surface,
+                border: Border(top: BorderSide(color: palette.border)),
               ),
-              Container(
-                padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-                decoration: BoxDecoration(
-                  border: Border(
-                    top: BorderSide(
-                        color: CupertinoColors.separator.resolveFrom(context)),
-                  ),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Expanded(
-                      child: CupertinoTextField(
-                        key: const ValueKey('comment-input'),
-                        controller: compose,
-                        enabled: !sending,
-                        minLines: 1,
-                        maxLines: 4,
-                        maxLength: 1000,
-                        placeholder: 'Add a comment…',
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 10),
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (_) => _send(),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    height: 30,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: _quickReplies.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 8),
+                      itemBuilder: (_, i) => GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          compose.text = _quickReplies[i];
+                          compose.selection = TextSelection.fromPosition(
+                            TextPosition(offset: compose.text.length),
+                          );
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 4),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: palette.surfaceSubtle,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: palette.border),
+                          ),
+                          child: Text(
+                            _quickReplies[i],
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: palette.text,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 4),
-                    CupertinoButton(
-                      key: const ValueKey('send-comment'),
-                      padding: const EdgeInsets.all(10),
-                      onPressed: sending ? null : _send,
-                      child: sending
-                          ? const CupertinoActivityIndicator()
-                          : const Icon(LucideIcons.send),
-                    ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: 9),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: CupertinoTextField(
+                          key: const ValueKey('comment-input'),
+                          controller: compose,
+                          enabled: !sending,
+                          minLines: 1,
+                          maxLines: 4,
+                          maxLength: 1000,
+                          placeholder: 'Add a comment…',
+                          placeholderStyle: TextStyle(
+                            color: palette.textMuted,
+                            fontSize: 13.5,
+                          ),
+                          style: TextStyle(color: palette.text, fontSize: 13.5),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 10),
+                          textInputAction: TextInputAction.send,
+                          onSubmitted: (_) => _send(),
+                          decoration: BoxDecoration(
+                            color: palette.phoneBg,
+                            borderRadius: BorderRadius.circular(22),
+                            border: Border.all(color: palette.border),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      GestureDetector(
+                        key: const ValueKey('send-comment'),
+                        behavior: HitTestBehavior.opaque,
+                        onTap: sending ? null : _send,
+                        child: Container(
+                          width: 40,
+                          height: 40,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: sending
+                                ? ZinoPalette.coral.withValues(alpha: 0.55)
+                                : ZinoPalette.coral,
+                            shape: BoxShape.circle,
+                          ),
+                          child: sending
+                              ? const CupertinoActivityIndicator(
+                                  color: CupertinoColors.white, radius: 8)
+                              : const Icon(LucideIcons.send,
+                                  size: 17, color: CupertinoColors.white),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

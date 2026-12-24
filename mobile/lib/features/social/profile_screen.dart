@@ -1016,98 +1016,347 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     }
   }
 
+  Widget _fieldLabel(ZinoPalette palette, String text, {String? trailing}) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 2, right: 2, bottom: 6),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            text.toUpperCase(),
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.4,
+              color: palette.textMuted,
+            ),
+          ),
+          if (trailing != null)
+            Text(
+              trailing,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: palette.textMuted,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final palette = ZinoPalette.of(context);
+    final topPad = MediaQuery.of(context).padding.top;
+
     return CupertinoPageScaffold(
-      navigationBar: const CupertinoNavigationBar(
-        middle: Text('Edit profile'),
-      ),
-      child: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Center(
-              child: Column(
-                children: [
-                  UserAvatar(
-                    username: widget.initial.username,
-                    avatarUrl: avatarUrl,
-                    radius: 40,
+      backgroundColor: palette.phoneBg,
+      child: Column(
+        children: [
+          Container(
+            padding: EdgeInsets.fromLTRB(16, topPad + 12, 16, 12),
+            decoration: BoxDecoration(
+              color: palette.surface,
+              border: Border(bottom: BorderSide(color: palette.border)),
+            ),
+            child: Row(
+              children: [
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => Navigator.of(context).maybePop(),
+                  child: Container(
+                    width: 34,
+                    height: 34,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: palette.surfaceSubtle,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: palette.border),
+                    ),
+                    child: Icon(LucideIcons.chevron_left,
+                        size: 18, color: palette.text),
                   ),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      CupertinoButton(
-                        onPressed: busy ? null : _changeAvatar,
-                        child: const Text('Change photo'),
-                      ),
-                      if (avatarUrl.isNotEmpty)
-                        CupertinoButton(
-                          onPressed: busy ? null : _removeAvatar,
-                          child: const Text('Remove'),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  'Edit profile',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.3,
+                    color: palette.text,
+                  ),
+                ),
+                const Spacer(),
+                CupertinoButton(
+                  key: const ValueKey('save-profile'),
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  minimumSize: const Size(0, 34),
+                  borderRadius: BorderRadius.circular(999),
+                  color: ZinoPalette.coral,
+                  disabledColor: ZinoPalette.coral.withValues(alpha: 0.55),
+                  onPressed: busy ? null : _save,
+                  child: busy
+                      ? const CupertinoActivityIndicator(
+                          color: CupertinoColors.white, radius: 8)
+                      : const Text(
+                          'Save',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: CupertinoColors.white,
+                          ),
                         ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: ListView(
+              padding: EdgeInsets.fromLTRB(
+                  18, 18, 18, MediaQuery.of(context).padding.bottom + 24),
+              children: [
+                Center(
+                  child: Column(
+                    children: [
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: busy ? null : _changeAvatar,
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(2),
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                    color: palette.border, width: 1.5),
+                              ),
+                              child: UserAvatar(
+                                username: widget.initial.username,
+                                avatarUrl: avatarUrl,
+                                radius: 42,
+                              ),
+                            ),
+                            Positioned(
+                              right: 0,
+                              bottom: 0,
+                              child: Container(
+                                width: 30,
+                                height: 30,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: ZinoPalette.coral,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                      color: palette.phoneBg, width: 2.5),
+                                ),
+                                child: const Icon(LucideIcons.camera,
+                                    size: 14, color: CupertinoColors.white),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            minimumSize: const Size(0, 28),
+                            onPressed: busy ? null : _changeAvatar,
+                            child: const Text(
+                              'Change photo',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: ZinoPalette.coral,
+                              ),
+                            ),
+                          ),
+                          if (avatarUrl.isNotEmpty)
+                            CupertinoButton(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
+                              minimumSize: const Size(0, 28),
+                              onPressed: busy ? null : _removeAvatar,
+                              child: Text(
+                                'Remove',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: palette.textMuted,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     ],
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(height: 18),
+                _fieldLabel(palette, 'Display name'),
+                CupertinoTextField(
+                  key: const ValueKey('profile-display-name'),
+                  controller: displayName,
+                  enabled: !busy,
+                  placeholder: 'Display name',
+                  style: TextStyle(
+                      color: palette.text,
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w500),
+                  placeholderStyle: TextStyle(
+                      color: palette.textMuted.withValues(alpha: 0.72),
+                      fontSize: 14.5),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    borderRadius: BorderRadius.circular(15),
+                    border: Border.all(color: palette.border, width: 1.5),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                _fieldLabel(palette, 'Username'),
+                CupertinoTextField(
+                  key: const ValueKey('profile-username'),
+                  controller: username,
+                  enabled: !busy,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  placeholder: 'username',
+                  prefix: Padding(
+                    padding: const EdgeInsets.only(left: 14),
+                    child: Text(
+                      '@',
+                      style: TextStyle(
+                        color: palette.textMuted,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  style: TextStyle(
+                      color: palette.text,
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w500),
+                  placeholderStyle: TextStyle(
+                      color: palette.textMuted.withValues(alpha: 0.72),
+                      fontSize: 14.5),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 13),
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    borderRadius: BorderRadius.circular(15),
+                    border: Border.all(color: palette.border, width: 1.5),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: bio,
+                  builder: (_, val, __) => _fieldLabel(
+                    palette,
+                    'Bio',
+                    trailing: '${val.text.runes.length} / 300',
+                  ),
+                ),
+                CupertinoTextField(
+                  key: const ValueKey('profile-bio'),
+                  controller: bio,
+                  enabled: !busy,
+                  minLines: 3,
+                  maxLines: 5,
+                  maxLength: 300,
+                  placeholder: 'Tell people about yourself',
+                  style: TextStyle(
+                      color: palette.text,
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w500,
+                      height: 1.4),
+                  placeholderStyle: TextStyle(
+                      color: palette.textMuted.withValues(alpha: 0.72),
+                      fontSize: 14.5),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    borderRadius: BorderRadius.circular(15),
+                    border: Border.all(color: palette.border, width: 1.5),
+                  ),
+                ),
+                if (notice.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: ZinoPalette.coral.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          notice,
+                          style: const TextStyle(
+                              color: ZinoPalette.coral, fontSize: 13.5),
+                        ),
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 16),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: palette.border),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Private account',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: palette.text,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Approve follow requests before people see posts',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: palette.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      CupertinoSwitch(
+                        key: const ValueKey('private-account'),
+                        value: isPrivate,
+                        activeTrackColor: ZinoPalette.coral,
+                        onChanged: busy
+                            ? null
+                            : (value) => setState(() => isPrivate = value),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 8),
-            const Text('Username'),
-            const SizedBox(height: 6),
-            CupertinoTextField(
-              key: const ValueKey('profile-username'),
-              controller: username,
-              enabled: !busy,
-              autocorrect: false,
-              enableSuggestions: false,
-              placeholder: 'username',
-              padding: const EdgeInsets.all(14),
-            ),
-            const SizedBox(height: 14),
-            const Text('Display name'),
-            const SizedBox(height: 6),
-            CupertinoTextField(
-              key: const ValueKey('profile-display-name'),
-              controller: displayName,
-              enabled: !busy,
-              placeholder: 'Display name',
-              padding: const EdgeInsets.all(14),
-            ),
-            const SizedBox(height: 14),
-            const Text('Bio'),
-            const SizedBox(height: 6),
-            CupertinoTextField(
-              key: const ValueKey('profile-bio'),
-              controller: bio,
-              enabled: !busy,
-              minLines: 3,
-              maxLines: 5,
-              maxLength: 300,
-              placeholder: 'Tell people about yourself',
-              padding: const EdgeInsets.all(14),
-            ),
-            if (notice.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Semantics(liveRegion: true, child: Text(notice)),
-              ),
-            Row(children: [
-              const Expanded(child: Text('Private account')),
-              CupertinoSwitch(key: const ValueKey('private-account'), value: isPrivate,
-                onChanged: busy ? null : (value) => setState(() => isPrivate = value)),
-            ]),
-            const Text('Only approved followers can see your posts and follower lists. Existing followers stay. Switching to public accepts pending requests.'),
-            const SizedBox(height: 12),
-            CupertinoButton.filled(
-              key: const ValueKey('save-profile'),
-              onPressed: busy ? null : _save,
-              child: busy
-                  ? const CupertinoActivityIndicator()
-                  : const Text('Save changes'),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

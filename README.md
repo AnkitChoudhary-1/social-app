@@ -60,12 +60,19 @@ All social endpoints require `Authorization: Bearer <access_token>`:
 | `GET` | `/v1/notifications?limit=&cursor=` | Activity notifications newest first with actor, visible post thumbnail, and comment preview |
 | `GET` | `/v1/notifications/unread-count` | Unread notification count (`{"count": n}`) |
 | `POST` | `/v1/notifications/read` | Mark one notification read (`{"id": "..."}`) or all read with an empty body (`204`) |
+| `GET` | `/v1/events` | Server-Sent Events (SSE) stream for live DM, reaction, read-receipt, and typing updates |
 | `GET` | `/v1/conversations?limit=&cursor=` | Inbox ordered by latest message with peer profile, last-message preview, and unread count |
 | `GET` | `/v1/conversations/unread-count` | Unread direct-message count (`{"count": n}`) |
 | `POST` | `/v1/conversations` | Get or create the direct conversation with a username (`{"username": "..."}`) |
 | `GET` | `/v1/conversations/{id}` | Conversation metadata and peer profile |
-| `GET` | `/v1/conversations/{id}/messages?limit=&cursor=` | Message history newest first with keyset pagination |
-| `POST` | `/v1/conversations/{id}/messages` | Send a message (`{"body": "..."}`, 1–2,000 characters) |
+| `GET` | `/v1/conversations/{id}/messages?limit=&cursor=` | Message history newest first with keyset pagination, replies, reactions, and media metadata |
+| `POST` | `/v1/conversations/{id}/messages` | Send a message (`{"body": "...", "reply_to_id": "..."}`, 1–2,000 characters) |
+| `POST` | `/v1/conversations/{id}/media` | Upload a photo DM (`multipart/form-data` field `image`, optional `caption` and `reply_to_id`) |
+| `GET` | `/v1/messages/{id}/media` | Authenticated, participant-checked photo DM bytes (`private, no-store`) |
+| `PATCH` | `/v1/messages/{id}` | Sender-only edit for text messages within 15 minutes (`{"body": "..."}`) |
+| `DELETE` | `/v1/messages/{id}` | Sender-only unsend (clears body/media and removes S3 object) |
+| `PUT` / `DELETE` | `/v1/messages/{id}/reaction` | Set (`{"emoji": "..."}`) or remove the viewer's emoji reaction on a message |
+| `POST` | `/v1/conversations/{id}/typing` | Broadcast an ephemeral typing indicator to the peer (`204`) |
 | `POST` | `/v1/conversations/{id}/read` | Mark incoming messages in a conversation read (`204`) |
 | `GET` | `/v1/feed?limit=&cursor=` | Self + followed accounts feed |
 | `POST` | `/v1/posts` | Create a post from `multipart/form-data` with `image` and optional `caption` |
@@ -91,17 +98,14 @@ Post images are streamed by the API so access can be revoked when privacy or blo
 
 ## Live API
 
-- Base URL: `https://social-app-api.go.altare.global`
-- Health check: `GET https://social-app-api.go.altare.global/healthz`
-- Build identifier: `GET https://social-app-api.go.altare.global/version` (returns version and source commit)
-- Deployment: Altare Console, team `Default`
-- Docker App: `social-app-api` in Prague (`cz-prg`), 512 MB RAM, 50% CPU, 5 GB disk
-- Database: Altare managed PostgreSQL `social-app-db` in Asia, 256 MB RAM, 50% CPU, 1 GB disk
-- Database credentials: injected into the app by Altare with `sslmode=require`, stored in the platform's encrypted variables
-- Media: private Altare U3 bucket `social-app-media` (Europe), attached to the app with encrypted S3 credentials; the API signs uploads/deletes and avatar URLs directly with SigV4, streams post images after auth and visibility checks, and returns avatar URLs valid for 24 hours
-- Image: `ghcr.io/ankitchoudhary-1/social-app-api`, built by GitHub Actions with an immutable `sha-<commit>` tag, a registry digest, provenance/SBOM attestations, and a cosign keyless signature; deploy by mirroring the verified digest and never rely on the mutable `latest` tag (see [docs/release-verification.md](docs/release-verification.md))
-- Email: DNSExit SMTP relay (`relay.dnsexit.com:587`, STARTTLS) from `Social App <noreply@isolate.work.gd>` using encrypted `SMTP_*` variables
-- Sending domain: `isolate.work.gd` from DNSExit with SPF (`v=spf1 include:dnsexit.com -all`), DKIM (`relay._domainkey`), and DMARC (`p=none`) configured
+- Base URL: `https://16.4.64.9.sslip.io`
+- Health check: `GET https://16.4.64.9.sslip.io/healthz`
+- Build identifier: `GET https://16.4.64.9.sslip.io/version` (returns version and source commit)
+- Hosting: AWS EC2 `t4g.small` (ARM64, Ubuntu 26.04 LTS, 20 GiB gp3) in Mumbai (`ap-south-1`), Elastic IP `16.4.64.9`
+- Reverse proxy: Caddy 2 (automatic Let's Encrypt HTTPS)
+- Database: PostgreSQL 17 (`postgres:17-alpine`) on an isolated Docker network with automatic startup migrations
+- Media: private AWS S3 bucket `zino-media-ap-south-1-723718224352` (`ap-south-1`), scoped IAM user `zino-api-s3` with least-privilege bucket access; post and DM images stream through the authenticated, visibility-checked API
+- Email: DNSExit SMTP relay (`relay.dnsexit.com:587`, STARTTLS) from `Zino <noreply@isolate.work.gd>`
 
 Verified against the deployed API and managed database:
 

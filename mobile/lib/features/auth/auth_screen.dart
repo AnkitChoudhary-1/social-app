@@ -53,7 +53,7 @@ class _AuthScreenState extends State<AuthScreen> {
               baseUri: Uri.parse(const String.fromEnvironment('API_BASE_URL',
                   defaultValue: kDebugMode
                       ? 'http://127.0.0.1:8080'
-                      : 'https://social-app-api.go.altare.global')));
+                      : 'https://16.4.64.9.sslip.io')));
     } on ArgumentError {
       configured = false;
       return;
