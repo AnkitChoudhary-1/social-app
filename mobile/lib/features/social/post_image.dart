@@ -11,12 +11,14 @@ class PostImage extends StatefulWidget {
     super.key,
     required this.api,
     required this.postId,
+    this.mediaIndex = 0,
     this.fit = BoxFit.cover,
     this.width,
     this.matchNaturalAspectRatio = false,
   });
   final SocialApi api;
   final String postId;
+  final int mediaIndex;
   final BoxFit fit;
   final double? width;
   final bool matchNaturalAspectRatio;
@@ -40,7 +42,9 @@ class _PostImageState extends State<PostImage> {
   @override
   void didUpdateWidget(covariant PostImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.postId != widget.postId || oldWidget.api != widget.api) {
+    if (oldWidget.postId != widget.postId ||
+        oldWidget.mediaIndex != widget.mediaIndex ||
+        oldWidget.api != widget.api) {
       _decodedRatio = null;
       _ratioBytes = null;
       _bind();
@@ -48,8 +52,10 @@ class _PostImageState extends State<PostImage> {
   }
 
   void _bind() {
-    _cached = widget.api.cachedPostImage(widget.postId);
-    _future = _cached == null ? widget.api.postImage(widget.postId) : null;
+    _cached = widget.api.cachedPostMedia(widget.postId, widget.mediaIndex);
+    _future = _cached == null
+        ? widget.api.postMediaBytes(widget.postId, widget.mediaIndex)
+        : null;
   }
 
   void _retry() {
@@ -57,7 +63,7 @@ class _PostImageState extends State<PostImage> {
       _cached = null;
       _decodedRatio = null;
       _ratioBytes = null;
-      _future = widget.api.postImage(widget.postId);
+      _future = widget.api.postMediaBytes(widget.postId, widget.mediaIndex);
     });
   }
 

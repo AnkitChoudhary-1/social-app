@@ -902,6 +902,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   late String avatarUrl;
   bool busy = false;
   late bool isPrivate;
+  late bool showActiveStatus;
   String notice = '';
 
   @override
@@ -912,6 +913,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     bio = TextEditingController(text: widget.initial.bio);
     avatarUrl = widget.initial.avatarUrl;
     isPrivate = widget.initial.isPrivate;
+    showActiveStatus = widget.initial.showActiveStatus;
   }
 
   Future<void> _changeAvatar() async {
@@ -996,9 +998,12 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     });
     try {
       final updated = await widget.api.updateProfile(
-          username: value,
-          displayName: displayName.text.trim(),
-          bio: bio.text.trim(), isPrivate: isPrivate);
+        username: value,
+        displayName: displayName.text.trim(),
+        bio: bio.text.trim(),
+        isPrivate: isPrivate,
+        showActiveStatus: showActiveStatus,
+      );
       if (mounted) Navigator.of(context).pop(updated);
     } on SessionExpired {
       if (mounted) widget.onSessionExpired();
@@ -1349,6 +1354,53 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                         onChanged: busy
                             ? null
                             : (value) => setState(() => isPrivate = value),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: palette.border),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Show Active Status',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: palette.text,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Let people you message see when you’re active',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: palette.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      CupertinoSwitch(
+                        key: const ValueKey('show-active-status'),
+                        value: showActiveStatus,
+                        activeTrackColor: ZinoPalette.coral,
+                        onChanged: busy
+                            ? null
+                            : (value) =>
+                                setState(() => showActiveStatus = value),
                       ),
                     ],
                   ),

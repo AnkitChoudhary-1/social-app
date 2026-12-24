@@ -9,6 +9,7 @@ mobile/.packages
 mobile/ios/Pods/
 mobile/android/.gradle/
 mobile/android/key.properties
+mobile/android/app/google-services.json
 *.jks
 *.keystore
 *.p12

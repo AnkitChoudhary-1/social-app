@@ -84,6 +84,31 @@ class AuthApi {
     }, timeout);
   }
 
+  Future<http.Response> authorizedMultipartMany(
+    String path, {
+    String method = 'POST',
+    required Map<String, String> fields,
+    required String fileField,
+    required List<({List<int> bytes, String filename})> files,
+    Duration timeout = const Duration(seconds: 60),
+  }) {
+    return _authorizedSend((access) {
+      final request = http.MultipartRequest(method, baseUri.resolve(path))
+        ..followRedirects = false;
+      request.headers['Accept'] = 'application/json';
+      if (access != null) request.headers['Authorization'] = 'Bearer $access';
+      request.fields.addAll(fields);
+      for (final file in files) {
+        request.files.add(http.MultipartFile.fromBytes(
+          fileField,
+          file.bytes,
+          filename: file.filename,
+        ));
+      }
+      return request;
+    }, timeout);
+  }
+
   Future<http.Response> _authorizedSend(
       http.BaseRequest Function(String? access) build, Duration timeout) async {
     final previous = await sessions.readAccessToken();

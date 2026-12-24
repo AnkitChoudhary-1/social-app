@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -139,9 +140,58 @@ func (s *server) postImage(w http.ResponseWriter, r *http.Request) {
 	contentType := "image/jpeg"
 	if strings.HasSuffix(key, ".png") {
 		contentType = "image/png"
+	} else if strings.HasSuffix(key, ".gif") {
+		contentType = "image/gif"
 	}
 	w.Header().Set("Content-Type", contentType)
 	if _, err = io.Copy(w, body); err != nil && r.Context().Err() == nil {
 		s.logger.Error("post image response interrupted")
+	}
+}
+
+func (s *server) postMediaImage(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	index, err := strconv.Atoi(r.PathValue("index"))
+	if err != nil || index < 0 {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	key, contentType, err := s.social.PostMediaKey(ctx, user, r.PathValue("id"), index)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	reader, ok := s.social.Media.(interface {
+		Open(context.Context, string) (io.ReadCloser, error)
+	})
+	if !ok {
+		writeError(w, 503, "media_not_configured")
+		return
+	}
+	body, err := reader.Open(ctx, key)
+	if err != nil {
+		s.logger.Error("post media read failed")
+		writeError(w, 502, "media_unavailable")
+		return
+	}
+	defer body.Close()
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if contentType == "" {
+		contentType = "image/jpeg"
+		if strings.HasSuffix(key, ".png") {
+			contentType = "image/png"
+		} else if strings.HasSuffix(key, ".gif") {
+			contentType = "image/gif"
+		}
+	}
+	w.Header().Set("Content-Type", contentType)
+	if _, err = io.Copy(w, body); err != nil && r.Context().Err() == nil {
+		s.logger.Error("post media response interrupted")
 	}
 }

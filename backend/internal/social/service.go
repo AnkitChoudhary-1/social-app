@@ -45,17 +45,19 @@ type Profile struct {
 	IsFollowing     bool      `json:"is_following"`
 	IsBlocked       bool      `json:"is_blocked"`
 	IsMe            bool      `json:"is_me"`
-	IsPrivate       bool      `json:"is_private"`
-	FollowRequested bool      `json:"follow_requested"`
-	CanViewContent  bool      `json:"can_view_content"`
-	CreatedAt       time.Time `json:"created_at"`
+	IsPrivate        bool      `json:"is_private"`
+	ShowActiveStatus bool      `json:"show_active_status"`
+	FollowRequested  bool      `json:"follow_requested"`
+	CanViewContent   bool      `json:"can_view_content"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 type ProfileUpdate struct {
-	Username    *string
-	DisplayName *string
-	Bio         *string
-	IsPrivate   *bool
+	Username         *string
+	DisplayName      *string
+	Bio              *string
+	IsPrivate        *bool
+	ShowActiveStatus *bool
 }
 
 type Author struct {
@@ -68,19 +70,27 @@ type Author struct {
 	IsMe            bool   `json:"is_me"`
 }
 
+type PostMedia struct {
+	URL         string `json:"url"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	ContentType string `json:"content_type"`
+}
+
 type Post struct {
-	ID           string    `json:"id"`
-	Caption      string    `json:"caption"`
-	ImageURL     string    `json:"image_url"`
-	ImageWidth   int       `json:"image_width"`
-	ImageHeight  int       `json:"image_height"`
-	CreatedAt    time.Time `json:"created_at"`
-	Author       Author    `json:"author"`
-	LikeCount    int64     `json:"like_count"`
-	CommentCount int64     `json:"comment_count"`
-	ShareCount   int64     `json:"share_count"`
-	Liked        bool      `json:"liked"`
-	Bookmarked   bool      `json:"bookmarked"`
+	ID           string      `json:"id"`
+	Caption      string      `json:"caption"`
+	ImageURL     string      `json:"image_url"`
+	ImageWidth   int         `json:"image_width"`
+	ImageHeight  int         `json:"image_height"`
+	Media        []PostMedia `json:"media,omitempty"`
+	CreatedAt    time.Time   `json:"created_at"`
+	Author       Author      `json:"author"`
+	LikeCount    int64       `json:"like_count"`
+	CommentCount int64       `json:"comment_count"`
+	ShareCount   int64       `json:"share_count"`
+	Liked        bool        `json:"liked"`
+	Bookmarked   bool        `json:"bookmarked"`
 }
 
 type PostPage struct {
@@ -95,6 +105,8 @@ type Comment struct {
 	CreatedAt time.Time `json:"created_at"`
 	Author    Author    `json:"author"`
 	IsMine    bool      `json:"is_mine"`
+	LikeCount int64     `json:"like_count"`
+	LikedByMe bool      `json:"liked_by_me"`
 }
 
 type CommentPage struct {
@@ -243,6 +255,7 @@ SELECT p.user_id, p.username, p.display_name, p.bio, p.avatar_key, p.created_at,
   EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id),
   EXISTS(SELECT 1 FROM user_blocks b WHERE b.blocker_id = $1 AND b.blocked_id = p.user_id),
   p.is_private,
+  p.show_active_status,
   EXISTS(SELECT 1 FROM follow_requests fr WHERE fr.requester_id = $1 AND fr.recipient_id = p.user_id),
   can_view_content($1, p.user_id)
 FROM profiles p
@@ -251,7 +264,7 @@ WHERE p.username = $2
   AND NOT EXISTS(SELECT 1 FROM user_blocks b WHERE b.blocker_id = p.user_id AND b.blocked_id = $1)`, viewerID, username).Scan(
 		&profile.UserID, &profile.Username, &profile.DisplayName, &profile.Bio, &avatarKey, &profile.CreatedAt,
 		&profile.FollowerCount, &profile.FollowingCount, &profile.PostCount, &profile.IsFollowing, &profile.IsBlocked,
-		&profile.IsPrivate, &profile.FollowRequested, &profile.CanViewContent,
+		&profile.IsPrivate, &profile.ShowActiveStatus, &profile.FollowRequested, &profile.CanViewContent,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Profile{}, ErrNotFound
@@ -397,8 +410,9 @@ SET username = COALESCE($2, username),
     display_name = COALESCE($3, display_name),
     bio = COALESCE($4, bio),
     is_private = COALESCE($5, is_private),
+    show_active_status = COALESCE($6, show_active_status),
     updated_at = now()
-WHERE user_id = $1`, userID, username, displayName, bio, update.IsPrivate)
+WHERE user_id = $1`, userID, username, displayName, bio, update.IsPrivate, update.ShowActiveStatus)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -682,49 +696,7 @@ SELECT count(*) FROM unfollowed`, viewerID, target)
 }
 
 func (s *Service) CreatePost(ctx context.Context, userID, caption string, image []byte) (Post, error) {
-	if s.Media == nil {
-		return Post{}, ErrMediaNotConfigured
-	}
-	caption, err := ValidateCaption(caption)
-	if err != nil {
-		return Post{}, err
-	}
-	img, err := ValidateAndSanitizeImageWithSize(image)
-	if err != nil {
-		return Post{}, err
-	}
-	key, err := newObjectKey(img.Extension)
-	if err != nil {
-		return Post{}, err
-	}
-	if err = s.Media.Put(ctx, key, img.ContentType, img.Data); err != nil {
-		return Post{}, err
-	}
-	var post Post
-	var imageKey string
-	err = s.DB.QueryRow(ctx, `
-WITH inserted AS (
-  INSERT INTO posts(user_id, caption, image_key, image_width, image_height)
-  VALUES($1, $2, $3, $4, $5)
-  RETURNING id, user_id, caption, image_key, image_width, image_height, created_at
-)
-SELECT i.id, i.caption, i.image_key, i.image_width, i.image_height, i.created_at, p.user_id, p.username, p.display_name
-FROM inserted i
-JOIN profiles p ON p.user_id = i.user_id`, userID, caption, key, img.Width, img.Height).Scan(
-		&post.ID, &post.Caption, &imageKey, &post.ImageWidth, &post.ImageHeight, &post.CreatedAt,
-		&post.Author.UserID, &post.Author.Username, &post.Author.DisplayName,
-	)
-	post.Author.IsMe = true
-	if err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if deleteErr := s.Media.Delete(cleanupCtx, key); deleteErr != nil && s.Log != nil {
-			s.Log.Error("post media cleanup failed")
-		}
-		return Post{}, fmt.Errorf("insert post: %w", err)
-	}
-	post.ImageURL = postImagePath(post.ID)
-	return post, nil
+	return s.CreatePostWithImages(ctx, userID, caption, [][]byte{image})
 }
 
 func (s *Service) Feed(ctx context.Context, viewerID, rawCursor string, limit int) (PostPage, error) {
@@ -825,6 +797,7 @@ LIMIT $4`, viewerID, cursorTime, cursorID, limit+1)
 	if err := rows.Err(); err != nil {
 		return PostPage{}, err
 	}
+	s.attachPostMedia(ctx, posts)
 	page := PostPage{Posts: posts}
 	if hasMore {
 		page.NextCursor = encodeCursor(lastCreated, lastID)
@@ -906,6 +879,7 @@ LIMIT $4`, target, cursorTime, cursorID, limit+1, viewerID)
 	if err := rows.Err(); err != nil {
 		return PostPage{}, err
 	}
+	s.attachPostMedia(ctx, posts)
 	page := PostPage{Posts: posts}
 	if hasMore {
 		page.NextCursor = encodeCursor(lastCreated, lastID)
@@ -1066,7 +1040,9 @@ func (s *Service) Comments(ctx context.Context, viewerID, postID, rawCursor stri
 		cursorTime, cursorID = cursor.CreatedAt, cursor.ID
 	}
 	rows, err := s.DB.Query(ctx, `
-SELECT c.id, c.post_id, c.body, c.created_at, c.user_id, pr.username, pr.display_name
+SELECT c.id, c.post_id, c.body, c.created_at, c.user_id, pr.username, pr.display_name,
+  (SELECT count(*) FROM comment_likes cl WHERE cl.comment_id = c.id),
+  EXISTS(SELECT 1 FROM comment_likes cl WHERE cl.comment_id = c.id AND cl.user_id = $5)
 FROM comments c
 JOIN profiles pr ON pr.user_id = c.user_id
 JOIN users u ON u.id = c.user_id AND u.status = 'active'
@@ -1091,7 +1067,8 @@ LIMIT $4`, postID, cursorTime, cursorID, limit+1, viewerID)
 		}
 		var comment Comment
 		if err := rows.Scan(&comment.ID, &comment.PostID, &comment.Body, &comment.CreatedAt,
-			&comment.Author.UserID, &comment.Author.Username, &comment.Author.DisplayName); err != nil {
+			&comment.Author.UserID, &comment.Author.Username, &comment.Author.DisplayName,
+			&comment.LikeCount, &comment.LikedByMe); err != nil {
 			return CommentPage{}, err
 		}
 		comment.IsMine = comment.Author.UserID == viewerID

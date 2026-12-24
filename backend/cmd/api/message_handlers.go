@@ -5,7 +5,55 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"social-app/backend/internal/push"
+	"social-app/backend/internal/social"
 )
+
+func (s *server) attachPresence(ctx context.Context, viewerID string, c *social.Conversation) {
+	if s.events == nil || c == nil {
+		return
+	}
+	if !s.social.ShowActiveStatus(ctx, viewerID) || !s.social.ShowActiveStatus(ctx, c.User.UserID) {
+		c.IsActive = false
+		c.LastActiveAt = nil
+		return
+	}
+	c.IsActive = s.events.isOnline(c.User.UserID)
+	if !c.IsActive {
+		if seen := s.events.lastActive(c.User.UserID); seen != nil {
+			c.LastActiveAt = seen
+		} else {
+			c.LastActiveAt = s.social.LastActiveAt(ctx, c.User.UserID)
+		}
+	}
+}
+
+func (s *server) notifyPeerMessage(ctx context.Context, conversationID, messageID, senderID, action, preview string) {
+	low, high, err := s.social.ConversationParticipants(ctx, conversationID)
+	if err != nil {
+		return
+	}
+	peer := high
+	if senderID == high {
+		peer = low
+	}
+	title := "New message"
+	if username := s.social.UsernameByID(ctx, senderID); username != "" {
+		title = "@" + username
+	}
+	s.sendPushMessageAsync(peer, push.Message{
+		DataOnly: true,
+		Data: map[string]string{
+			"type":            "message",
+			"action":          action,
+			"conversation_id": conversationID,
+			"message_id":      messageID,
+			"title":           title,
+			"body":            preview,
+		},
+	})
+}
 
 func (s *server) broadcastConversation(ctx context.Context, conversationID, eventType, messageID, senderID string) {
 	if s.events == nil {
@@ -42,6 +90,9 @@ func (s *server) conversations(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeSocialError(w, err)
 		return
+	}
+	for i := range page.Conversations {
+		s.attachPresence(ctx, user, &page.Conversations[i])
 	}
 	writeJSON(w, http.StatusOK, page)
 }
@@ -85,6 +136,7 @@ func (s *server) createConversation(w http.ResponseWriter, r *http.Request) {
 		s.writeSocialError(w, err)
 		return
 	}
+	s.attachPresence(ctx, user, &conversation)
 	writeJSON(w, http.StatusOK, conversation)
 }
 
@@ -103,6 +155,7 @@ func (s *server) conversation(w http.ResponseWriter, r *http.Request) {
 		s.writeSocialError(w, err)
 		return
 	}
+	s.attachPresence(ctx, user, &conversation)
 	writeJSON(w, http.StatusOK, conversation)
 }
 
@@ -152,6 +205,7 @@ func (s *server) sendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.broadcastConversation(ctx, message.ConversationID, "message.new", message.ID, user)
+	s.notifyPeerMessage(ctx, message.ConversationID, message.ID, user, "new", message.Body)
 	writeJSON(w, http.StatusCreated, message)
 }
 
@@ -163,20 +217,23 @@ func (s *server) sendMediaMessage(w http.ResponseWriter, r *http.Request) {
 	if !s.allowBucket(w, r, "message-send", user, 120, 15*time.Minute) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 6<<20)
-	if err := r.ParseMultipartForm(6 << 20); err != nil {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid_image"})
+	r.Body = http.MaxBytesReader(w, r.Body, int64(social.MaxVideoBytes)+(1<<20))
+	if err := r.ParseMultipartForm(4 << 20); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid_media"})
 		return
 	}
-	file, _, err := r.FormFile("image")
+	file, _, err := r.FormFile("media")
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid_image"})
+		file, _, err = r.FormFile("image")
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid_media"})
 		return
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, (5<<20)+1))
+	data, err := io.ReadAll(io.LimitReader(file, social.MaxVideoBytes+1))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid_image"})
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid_media"})
 		return
 	}
 	caption := r.FormValue("caption")
@@ -189,6 +246,16 @@ func (s *server) sendMediaMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.broadcastConversation(ctx, message.ConversationID, "message.new", message.ID, user)
+	preview := "Sent a photo"
+	if message.MessageType == "video" {
+		preview = "Sent a video"
+		if message.Body != "" {
+			preview = "Video: " + message.Body
+		}
+	} else if message.Body != "" {
+		preview = "Photo: " + message.Body
+	}
+	s.notifyPeerMessage(ctx, message.ConversationID, message.ID, user, "new", preview)
 	writeJSON(w, http.StatusCreated, message)
 }
 
@@ -236,6 +303,15 @@ func (s *server) editMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.broadcastConversation(ctx, message.ConversationID, "message.updated", message.ID, user)
+	preview := message.Body
+	if message.MessageType == "image" || message.MediaURL != "" {
+		if preview != "" {
+			preview = "Photo: " + preview
+		} else {
+			preview = "Sent a photo"
+		}
+	}
+	s.notifyPeerMessage(ctx, message.ConversationID, message.ID, user, "edit", preview)
 	writeJSON(w, http.StatusOK, message)
 }
 
@@ -255,7 +331,49 @@ func (s *server) unsendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.broadcastConversation(ctx, message.ConversationID, "message.updated", message.ID, user)
+	s.notifyPeerMessage(ctx, message.ConversationID, message.ID, user, "delete", "")
 	writeJSON(w, http.StatusOK, message)
+}
+
+func (s *server) forwardMessage(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.requireSocialUser(w, r)
+	if !ok {
+		return
+	}
+	if !s.allowBucket(w, r, "message-send", user, 300, 15*time.Minute) {
+		return
+	}
+	var input struct {
+		ConversationID string `json:"conversation_id"`
+	}
+	if !decodeJSONBody(w, r, &input) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	message, err := s.social.ForwardMessage(ctx, user, r.PathValue("id"), input.ConversationID)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	s.broadcastConversation(ctx, message.ConversationID, "message.new", message.ID, user)
+	preview := message.Body
+	switch message.MessageType {
+	case "video":
+		if preview == "" {
+			preview = "Forwarded a video"
+		}
+	case "image":
+		if preview == "" {
+			preview = "Forwarded a photo"
+		}
+	case "post_share":
+		if preview == "" {
+			preview = "Forwarded a post"
+		}
+	}
+	s.notifyPeerMessage(ctx, message.ConversationID, message.ID, user, "new", preview)
+	writeJSON(w, http.StatusCreated, message)
 }
 
 func (s *server) setMessageReaction(w http.ResponseWriter, r *http.Request) {

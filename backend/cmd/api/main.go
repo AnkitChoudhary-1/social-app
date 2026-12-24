@@ -19,6 +19,7 @@ import (
 	"social-app/backend/internal/auth"
 	"social-app/backend/internal/db"
 	"social-app/backend/internal/media"
+	"social-app/backend/internal/push"
 	"social-app/backend/internal/social"
 )
 
@@ -38,6 +39,7 @@ type server struct {
 	auth       *auth.Service
 	social     *social.Service
 	events     *eventHub
+	push       *push.Client
 	mailer     auth.Mailer
 	trustProxy bool
 }
@@ -54,6 +56,15 @@ type apiError struct {
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	s := &server{logger: logger, events: newEventHub(), trustProxy: os.Getenv("TRUST_PROXY") == "1"}
+	if fcm, ok, err := push.NewFromEnv(); err != nil {
+		logger.Error("fcm configuration invalid", "error", err)
+		os.Exit(1)
+	} else if ok {
+		s.push = fcm
+		logger.Info("fcm push notifications enabled")
+	} else {
+		logger.Warn("fcm not configured; off-app push notifications disabled")
+	}
 	resendKey := os.Getenv("RESEND_API_KEY")
 	from := os.Getenv("RESEND_FROM")
 	if resendKey == "" {
@@ -122,6 +133,7 @@ func main() {
 	mux.HandleFunc("PATCH /v1/posts/{id}", s.updateCaption)
 	mux.HandleFunc("GET /v1/posts/{id}/likes", s.postLikes)
 	mux.HandleFunc("GET /v1/posts/{id}/image", s.postImage)
+	mux.HandleFunc("GET /v1/posts/{id}/media/{index}", s.postMediaImage)
 	mux.HandleFunc("GET /v1/follow-requests", s.followRequests)
 	mux.HandleFunc("POST /v1/follow-requests/{id}", s.respondFollowRequest)
 	mux.HandleFunc("DELETE /v1/follow-requests/{id}", s.respondFollowRequest)
@@ -137,6 +149,8 @@ func main() {
 	mux.HandleFunc("GET /v1/posts/{id}/comments", s.listComments)
 	mux.HandleFunc("POST /v1/posts/{id}/comments", s.createComment)
 	mux.HandleFunc("DELETE /v1/comments/{id}", s.deleteComment)
+	mux.HandleFunc("PUT /v1/comments/{id}/like", s.likeComment)
+	mux.HandleFunc("DELETE /v1/comments/{id}/like", s.unlikeComment)
 	mux.HandleFunc("GET /v1/profiles/{username}", s.profile)
 	mux.HandleFunc("POST /v1/profiles/{username}/follow", s.follow)
 	mux.HandleFunc("DELETE /v1/profiles/{username}/follow", s.unfollow)
@@ -151,6 +165,8 @@ func main() {
 	mux.HandleFunc("GET /v1/notifications/unread-count", s.unreadNotificationCount)
 	mux.HandleFunc("POST /v1/notifications/read", s.markNotificationsRead)
 	mux.HandleFunc("GET /v1/events", s.streamEvents)
+	mux.HandleFunc("POST /v1/devices", s.registerDevice)
+	mux.HandleFunc("DELETE /v1/devices", s.unregisterDevice)
 	mux.HandleFunc("GET /v1/conversations", s.conversations)
 	mux.HandleFunc("GET /v1/conversations/unread-count", s.unreadMessages)
 	mux.HandleFunc("POST /v1/conversations", s.createConversation)
@@ -163,6 +179,7 @@ func main() {
 	mux.HandleFunc("GET /v1/messages/{id}/media", s.messageMedia)
 	mux.HandleFunc("PATCH /v1/messages/{id}", s.editMessage)
 	mux.HandleFunc("DELETE /v1/messages/{id}", s.unsendMessage)
+	mux.HandleFunc("POST /v1/messages/{id}/forward", s.forwardMessage)
 	mux.HandleFunc("PUT /v1/messages/{id}/reaction", s.setMessageReaction)
 	mux.HandleFunc("DELETE /v1/messages/{id}/reaction", s.removeMessageReaction)
 	addr := os.Getenv("LISTEN_ADDR")
@@ -596,6 +613,12 @@ func (w *statusWriter) Write(body []byte) (int, error) {
 
 func (w *statusWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
+}
+
+func (w *statusWriter) Flush() {
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
 }
 
 func newRequestID() string {

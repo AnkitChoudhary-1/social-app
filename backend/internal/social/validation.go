@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"image"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"net/http"
@@ -167,6 +168,8 @@ func ValidateAndSanitizeImageWithSize(data []byte) (SanitizedImage, error) {
 		extension = "jpg"
 	case "image/png":
 		extension = "png"
+	case "image/gif":
+		extension = "gif"
 	default:
 		return SanitizedImage{}, ErrInvalidImage
 	}
@@ -177,8 +180,23 @@ func ValidateAndSanitizeImageWithSize(data []byte) (SanitizedImage, error) {
 	if int64(config.Width)*int64(config.Height) > maxImagePixels {
 		return SanitizedImage{}, ErrInvalidImage
 	}
-	if (contentType == "image/jpeg" && format != "jpeg") || (contentType == "image/png" && format != "png") {
+	if (contentType == "image/jpeg" && format != "jpeg") ||
+		(contentType == "image/png" && format != "png") ||
+		(contentType == "image/gif" && format != "gif") {
 		return SanitizedImage{}, ErrInvalidImage
+	}
+	// Preserve animated GIFs verbatim after validating every frame decodes cleanly.
+	if format == "gif" {
+		if _, err := gif.DecodeAll(bytes.NewReader(data)); err != nil {
+			return SanitizedImage{}, ErrInvalidImage
+		}
+		return SanitizedImage{
+			Extension:   extension,
+			ContentType: contentType,
+			Data:        data,
+			Width:       config.Width,
+			Height:      config.Height,
+		}, nil
 	}
 	decoded, decodedFormat, err := image.Decode(bytes.NewReader(data))
 	if err != nil || decodedFormat != format {
@@ -201,4 +219,29 @@ func ValidateAndSanitizeImageWithSize(data []byte) (SanitizedImage, error) {
 		Width:       bounds.Dx(),
 		Height:      bounds.Dy(),
 	}, nil
+}
+
+const MaxVideoBytes = 25 << 20
+
+// ValidateVideo accepts MP4, MOV (QuickTime), and WebM payloads up to MaxVideoBytes.
+func ValidateVideo(data []byte) (extension, contentType string, err error) {
+	if len(data) < 12 {
+		return "", "", ErrInvalidImage
+	}
+	if len(data) > MaxVideoBytes {
+		return "", "", ErrImageTooLarge
+	}
+	// EBML header for WebM.
+	if bytes.HasPrefix(data, []byte{0x1a, 0x45, 0xdf, 0xa3}) {
+		return "webm", "video/webm", nil
+	}
+	// ISO BMFF box signature: bytes [4:8] == "ftyp".
+	if string(data[4:8]) == "ftyp" {
+		brand := string(data[8:12])
+		if brand == "qt  " {
+			return "mov", "video/quicktime", nil
+		}
+		return "mp4", "video/mp4", nil
+	}
+	return "", "", ErrInvalidImage
 }

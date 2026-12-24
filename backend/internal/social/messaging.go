@@ -47,12 +47,14 @@ type MessagePreview struct {
 }
 
 type Conversation struct {
-	ID          string          `json:"id"`
-	User        Author          `json:"user"`
-	LastMessage *MessagePreview `json:"last_message,omitempty"`
-	UnreadCount int64           `json:"unread_count"`
-	CreatedAt   time.Time       `json:"created_at"`
-	UpdatedAt   time.Time       `json:"updated_at"`
+	ID           string          `json:"id"`
+	User         Author          `json:"user"`
+	LastMessage  *MessagePreview `json:"last_message,omitempty"`
+	UnreadCount  int64           `json:"unread_count"`
+	IsActive     bool            `json:"is_active"`
+	LastActiveAt *time.Time      `json:"last_active_at,omitempty"`
+	CreatedAt    time.Time       `json:"created_at"`
+	UpdatedAt    time.Time       `json:"updated_at"`
 }
 
 type ConversationPage struct {
@@ -591,15 +593,34 @@ func (s *Service) SendMediaMessage(ctx context.Context, userID, conversationID, 
 	if err := s.requireConversation(ctx, userID, conversationID); err != nil {
 		return Message{}, err
 	}
-	img, err := ValidateAndSanitizeImageWithSize(image)
-	if err != nil {
-		return Message{}, err
+	var key, contentType, messageType string
+	var mediaData []byte
+	var width, height int
+	var err error
+	if ext, ct, verr := ValidateVideo(image); verr == nil {
+		messageType = "video"
+		contentType = ct
+		mediaData = image
+		key, err = newObjectKey(ext)
+		if err != nil {
+			return Message{}, err
+		}
+	} else {
+		img, ierr := ValidateAndSanitizeImageWithSize(image)
+		if ierr != nil {
+			return Message{}, ierr
+		}
+		messageType = "image"
+		contentType = img.ContentType
+		mediaData = img.Data
+		width = img.Width
+		height = img.Height
+		key, err = newObjectKey(img.Extension)
+		if err != nil {
+			return Message{}, err
+		}
 	}
-	key, err := newObjectKey(img.Extension)
-	if err != nil {
-		return Message{}, err
-	}
-	if err = s.Media.Put(ctx, key, img.ContentType, img.Data); err != nil {
+	if err = s.Media.Put(ctx, key, contentType, mediaData); err != nil {
 		return Message{}, err
 	}
 	tx, err := s.DB.Begin(ctx)
@@ -634,9 +655,9 @@ FOR UPDATE OF c`, userID, conversationID).Scan(&locked)
 	var createdAt time.Time
 	err = tx.QueryRow(ctx, `
 INSERT INTO messages(conversation_id, sender_id, message_type, body, media_key, media_width, media_height, reply_to_id)
-VALUES ($1::uuid, $2::uuid, 'image', $3, $4, $5, $6, $7::uuid)
+VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8::uuid)
 RETURNING id, created_at`,
-		conversationID, userID, caption, key, img.Width, img.Height, replyArg).Scan(&messageID, &createdAt)
+		conversationID, userID, messageType, caption, key, width, height, replyArg).Scan(&messageID, &createdAt)
 	if err != nil {
 		_ = s.Media.Delete(ctx, key)
 		return Message{}, err
@@ -689,12 +710,93 @@ WHERE m.id = $2::uuid AND m.deleted_at IS NULL AND m.media_key <> ''
 		return nil, "", fmt.Errorf("fetch message media: %w", err)
 	}
 	defer rc.Close()
-	data, err := io.ReadAll(io.LimitReader(rc, (5<<20)+1))
+	data, err := io.ReadAll(io.LimitReader(rc, MaxVideoBytes+1))
 	if err != nil {
 		return nil, "", fmt.Errorf("read message media: %w", err)
 	}
+	if len(data) > MaxVideoBytes {
+		return nil, "", ErrImageTooLarge
+	}
 	contentType := http.DetectContentType(data)
+	switch {
+	case strings.HasSuffix(key, ".mp4"):
+		contentType = "video/mp4"
+	case strings.HasSuffix(key, ".webm"):
+		contentType = "video/webm"
+	case strings.HasSuffix(key, ".mov"):
+		contentType = "video/quicktime"
+	case strings.HasSuffix(key, ".gif"):
+		contentType = "image/gif"
+	}
 	return data, contentType, nil
+}
+
+// ForwardMessage copies an existing message into targetConversationID without re-uploading media.
+func (s *Service) ForwardMessage(ctx context.Context, userID, sourceMessageID, targetConversationID string) (Message, error) {
+	if !validUUID(sourceMessageID) || !validUUID(targetConversationID) {
+		return Message{}, ErrNotFound
+	}
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return Message{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var msgType, body, mediaKey string
+	var mediaW, mediaH int
+	var sharedPostID *string
+	err = tx.QueryRow(ctx, `
+SELECT m.message_type, m.body, m.media_key, m.media_width, m.media_height, m.shared_post_id::text
+FROM messages m
+JOIN conversations c ON c.id = m.conversation_id
+WHERE m.id = $1::uuid AND m.deleted_at IS NULL
+  AND (c.user_low = $2::uuid OR c.user_high = $2::uuid)
+  AND `+conversationUnblocked, sourceMessageID, userID).Scan(
+		&msgType, &body, &mediaKey, &mediaW, &mediaH, &sharedPostID,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Message{}, ErrNotFound
+	}
+	if err != nil {
+		return Message{}, err
+	}
+
+	var locked string
+	err = tx.QueryRow(ctx, `
+SELECT c.id
+FROM conversations c
+JOIN users vu ON vu.id = $1::uuid AND vu.status = 'active'
+JOIN users pu ON pu.id = `+conversationPeer+` AND pu.status = 'active'
+WHERE c.id = $2::uuid AND (c.user_low = $1::uuid OR c.user_high = $1::uuid)
+  AND `+conversationUnblocked+`
+FOR UPDATE OF c`, userID, targetConversationID).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Message{}, ErrNotFound
+	}
+	if err != nil {
+		return Message{}, err
+	}
+
+	var newID string
+	var createdAt time.Time
+	err = tx.QueryRow(ctx, `
+INSERT INTO messages(conversation_id, sender_id, message_type, body, media_key, media_width, media_height, shared_post_id)
+VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8::uuid)
+RETURNING id, created_at`,
+		targetConversationID, userID, msgType, body, mediaKey, mediaW, mediaH, sharedPostID).Scan(&newID, &createdAt)
+	if err != nil {
+		return Message{}, err
+	}
+	if _, err = tx.Exec(ctx, `
+UPDATE conversations
+SET last_message_at = GREATEST(COALESCE(last_message_at, $2::timestamptz), $2::timestamptz)
+WHERE id = $1::uuid`, targetConversationID, createdAt); err != nil {
+		return Message{}, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return Message{}, err
+	}
+	return s.getMessageForViewer(ctx, userID, newID)
 }
 
 func (s *Service) EditMessage(ctx context.Context, userID, messageID, rawBody string) (Message, error) {

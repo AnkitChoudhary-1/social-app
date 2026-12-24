@@ -817,7 +817,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Choose photo'));
     await t.pumpAndSettle();
-    expect(find.text('Change photo'), findsOneWidget);
+    expect(find.text('Add more'), findsOneWidget);
     await t.enterText(find.byKey(const ValueKey('caption')), 'Sunset');
     await t.pump();
     await t.tap(find.byKey(const ValueKey('share-post')));

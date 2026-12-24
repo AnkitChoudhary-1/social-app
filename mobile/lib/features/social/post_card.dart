@@ -5,6 +5,7 @@ import 'image_viewer_screen.dart';
 import 'people_screen.dart';
 import 'post_action_sheet.dart';
 import 'post_image.dart';
+import 'rich_text.dart';
 import 'share_sheet.dart';
 import 'time_format.dart';
 import 'user_avatar.dart';
@@ -61,6 +62,7 @@ class _PostCardState extends State<PostCard> with TickerProviderStateMixin {
   );
   Offset? _lastDoubleTapLocal;
   Offset? _lastDoubleTapGlobal;
+  int _mediaIndex = 0;
 
   @override
   void dispose() {
@@ -214,6 +216,10 @@ class _PostCardState extends State<PostCard> with TickerProviderStateMixin {
         !post.authorIsFollowing;
 
     final naturalRatio = post.naturalAspectRatio;
+    final hasCarousel = post.media.length > 1;
+    final isSingleGif = post.media.length == 1 && post.media.first.isGif;
+    final carouselAspect = naturalRatio ?? 1.0;
+
     final image = GestureDetector(
       key: ValueKey('open-post-${post.id}'),
       behavior: HitTestBehavior.opaque,
@@ -222,25 +228,138 @@ class _PostCardState extends State<PostCard> with TickerProviderStateMixin {
           : null,
       onDoubleTapDown: _handleDoubleTapDown,
       onDoubleTap: _handleDoubleTap,
-      child: naturalRatio != null
-          ? AspectRatio(
-              key: _imageKey,
-              aspectRatio: naturalRatio,
-              child: PostImage(
-                api: widget.api,
-                postId: post.id,
-                width: double.infinity,
-                fit: BoxFit.contain,
-              ),
+      child: hasCarousel
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Stack(
+                  children: [
+                    AspectRatio(
+                      key: _imageKey,
+                      aspectRatio: carouselAspect,
+                      child: PageView.builder(
+                        itemCount: post.media.length,
+                        onPageChanged: (i) => setState(() => _mediaIndex = i),
+                        itemBuilder: (ctx, i) => PostImage(
+                          api: widget.api,
+                          postId: post.id,
+                          mediaIndex: i,
+                          width: double.infinity,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      top: 10,
+                      right: 10,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 9, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xAA000000),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '${_mediaIndex + 1} / ${post.media.length}',
+                          style: const TextStyle(
+                            color: CupertinoColors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (_mediaIndex < post.media.length &&
+                        post.media[_mediaIndex].isGif)
+                      Positioned(
+                        bottom: 10,
+                        left: 10,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: const Color(0xCC000000),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: const Text(
+                            'GIF',
+                            style: TextStyle(
+                              color: CupertinoColors.white,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      for (var i = 0; i < post.media.length; i++)
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          margin: const EdgeInsets.symmetric(horizontal: 2.5),
+                          width: i == _mediaIndex ? 14 : 5.5,
+                          height: 5.5,
+                          decoration: BoxDecoration(
+                            color: i == _mediaIndex
+                                ? ZinoPalette.coral
+                                : palette.border,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
             )
-          : KeyedSubtree(
-              key: _imageKey,
-              child: PostImage(
-                api: widget.api,
-                postId: post.id,
-                width: double.infinity,
-                matchNaturalAspectRatio: true,
-              ),
+          : Stack(
+              children: [
+                naturalRatio != null
+                    ? AspectRatio(
+                        key: _imageKey,
+                        aspectRatio: naturalRatio,
+                        child: PostImage(
+                          api: widget.api,
+                          postId: post.id,
+                          width: double.infinity,
+                          fit: BoxFit.contain,
+                        ),
+                      )
+                    : KeyedSubtree(
+                        key: _imageKey,
+                        child: PostImage(
+                          api: widget.api,
+                          postId: post.id,
+                          width: double.infinity,
+                          matchNaturalAspectRatio: true,
+                        ),
+                      ),
+                if (isSingleGif)
+                  Positioned(
+                    bottom: 10,
+                    left: 10,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: const Color(0xCC000000),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: const Text(
+                        'GIF',
+                        style: TextStyle(
+                          color: CupertinoColors.white,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
     );
 
@@ -511,7 +630,13 @@ class _PostCardState extends State<PostCard> with TickerProviderStateMixin {
                         color: label,
                       ),
                     ),
-                    TextSpan(text: post.caption, style: TextStyle(color: label)),
+                    ...buildSocialTextSpans(
+                      context,
+                      post.caption,
+                      baseStyle: TextStyle(color: label),
+                      api: widget.api,
+                      onSessionExpired: widget.onSessionExpired,
+                    ),
                   ],
                 ),
                 maxLines: 4,

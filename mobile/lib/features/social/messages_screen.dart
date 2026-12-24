@@ -1,4 +1,5 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
@@ -13,12 +14,16 @@ class MessagesScreen extends StatefulWidget {
     required this.api,
     required this.onSessionExpired,
     this.refreshSignal,
+    this.presenceUpdates,
+    this.realtimeEvents,
     this.onUnreadChanged,
   });
 
   final SocialApi api;
   final VoidCallback onSessionExpired;
   final Listenable? refreshSignal;
+  final ValueListenable<Map<String, PresenceUpdate>>? presenceUpdates;
+  final ValueListenable<RealtimeEvent?>? realtimeEvents;
   final ValueChanged<int>? onUnreadChanged;
 
   @override
@@ -44,6 +49,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
   void initState() {
     super.initState();
     widget.refreshSignal?.addListener(_onRefreshSignal);
+    widget.presenceUpdates?.addListener(_onPresenceUpdated);
     scroll.addListener(_onScroll);
     _load(clear: true);
   }
@@ -51,10 +57,44 @@ class _MessagesScreenState extends State<MessagesScreen> {
   @override
   void dispose() {
     widget.refreshSignal?.removeListener(_onRefreshSignal);
+    widget.presenceUpdates?.removeListener(_onPresenceUpdated);
     scroll.removeListener(_onScroll);
     scroll.dispose();
     searchController.dispose();
     super.dispose();
+  }
+
+  void _onPresenceUpdated() {
+    final map = widget.presenceUpdates?.value;
+    if (map == null || map.isEmpty || !mounted) return;
+    var changed = false;
+    final next = conversations.map((c) {
+      final u = map[c.peerUserId];
+      if (u == null) return c;
+      if (u.isActive == c.isActive && u.lastActiveAt == c.lastActiveAt) {
+        return c;
+      }
+      changed = true;
+      return c.copyWith(isActive: u.isActive, lastActiveAt: u.lastActiveAt);
+    }).toList();
+    if (changed) setState(() => conversations = next);
+  }
+
+  bool _isActive(ConversationItem item) {
+    final u = widget.presenceUpdates?.value[item.peerUserId];
+    return u != null ? u.isActive : item.isActive;
+  }
+
+  Widget _onlineDot(ZinoPalette palette, {double size = 11}) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: const Color(0xFF34C759),
+        shape: BoxShape.circle,
+        border: Border.all(color: palette.surface, width: 2),
+      ),
+    );
   }
 
   void _onRefreshSignal() {
@@ -177,6 +217,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
         api: widget.api,
         conversationId: item.id,
         initial: item,
+        presenceUpdates: widget.presenceUpdates,
+        realtimeEvents: widget.realtimeEvents,
         onSessionExpired: widget.onSessionExpired,
       ),
     ));
@@ -233,6 +275,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
           api: widget.api,
           conversationId: conversation.id,
           initial: conversation,
+          presenceUpdates: widget.presenceUpdates,
+          realtimeEvents: widget.realtimeEvents,
           onSessionExpired: widget.onSessionExpired,
         ),
       ));
@@ -354,20 +398,33 @@ class _MessagesScreenState extends State<MessagesScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Container(
-                    padding: const EdgeInsets.all(2),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: hasUnread ? ZinoPalette.coral : palette.border,
-                        width: 2,
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: hasUnread
+                                ? ZinoPalette.coral
+                                : palette.border,
+                            width: 2,
+                          ),
+                        ),
+                        child: UserAvatar(
+                          username: item.peerUsername,
+                          avatarUrl: item.peerAvatarUrl,
+                          radius: 22,
+                        ),
                       ),
-                    ),
-                    child: UserAvatar(
-                      username: item.peerUsername,
-                      avatarUrl: item.peerAvatarUrl,
-                      radius: 22,
-                    ),
+                      if (_isActive(item))
+                        Positioned(
+                          right: 1,
+                          bottom: 1,
+                          child: _onlineDot(palette, size: 12),
+                        ),
+                    ],
                   ),
                   const SizedBox(height: 5),
                   Text(
@@ -411,10 +468,21 @@ class _MessagesScreenState extends State<MessagesScreen> {
         ),
         child: Row(
           children: [
-            UserAvatar(
-              username: item.peerUsername,
-              avatarUrl: item.peerAvatarUrl,
-              radius: 22,
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                UserAvatar(
+                  username: item.peerUsername,
+                  avatarUrl: item.peerAvatarUrl,
+                  radius: 22,
+                ),
+                if (_isActive(item))
+                  Positioned(
+                    right: -1,
+                    bottom: -1,
+                    child: _onlineDot(palette, size: 12),
+                  ),
+              ],
             ),
             const SizedBox(width: 12),
             Expanded(

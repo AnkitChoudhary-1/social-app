@@ -1,15 +1,21 @@
 import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
+import 'dm_hold_menu.dart';
+import 'forward_sheet.dart';
+import 'mention_suggestions.dart';
 import 'post_detail_screen.dart';
 import 'post_image.dart';
+import 'rich_text.dart';
 import 'time_format.dart';
 import 'user_avatar.dart';
+import 'video_viewer_screen.dart';
 import 'zino_colors.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -19,6 +25,8 @@ class ChatScreen extends StatefulWidget {
     required this.conversationId,
     required this.onSessionExpired,
     this.initial,
+    this.presenceUpdates,
+    this.realtimeEvents,
     this.pollInterval = const Duration(seconds: 5),
   });
 
@@ -26,6 +34,8 @@ class ChatScreen extends StatefulWidget {
   final String conversationId;
   final VoidCallback onSessionExpired;
   final ConversationItem? initial;
+  final ValueListenable<Map<String, PresenceUpdate>>? presenceUpdates;
+  final ValueListenable<RealtimeEvent?>? realtimeEvents;
   final Duration pollInterval;
 
   @override
@@ -33,40 +43,123 @@ class ChatScreen extends StatefulWidget {
 }
 
 class _ChatScreenState extends State<ChatScreen> {
-  static const _reactionEmojis = ['❤️', '😂', '😮', '😢', '🙏', '👍'];
-
   final compose = TextEditingController();
   final scroll = ScrollController();
   final Map<String, Uint8List> _mediaCache = {};
   final Set<String> _mediaLoading = {};
+  final Map<String, GlobalKey> _messageKeys = {};
   ConversationItem? conversation;
   List<MessageItem> messages = [];
   MessageItem? replyingTo;
   MessageItem? editingMessage;
   String? nextCursor;
+  String? firstUnreadId;
+  String? highlightedMessageId;
   String notice = '';
   bool loading = true;
   bool loadingEarlier = false;
   bool sending = false;
   bool polling = false;
   bool loadFailed = false;
+  bool peerTyping = false;
   Timer? pollTimer;
   Timer? typingCooldown;
+  Timer? peerTypingTimer;
+  Timer? highlightTimer;
 
   @override
   void initState() {
     super.initState();
     conversation = widget.initial;
+    widget.presenceUpdates?.addListener(_onPresenceUpdated);
+    widget.realtimeEvents?.addListener(_onRealtimeEvent);
     _loadInitial();
   }
 
   @override
   void dispose() {
+    widget.presenceUpdates?.removeListener(_onPresenceUpdated);
+    widget.realtimeEvents?.removeListener(_onRealtimeEvent);
     pollTimer?.cancel();
     typingCooldown?.cancel();
+    peerTypingTimer?.cancel();
+    highlightTimer?.cancel();
     compose.dispose();
     scroll.dispose();
     super.dispose();
+  }
+
+  void _onRealtimeEvent() {
+    final evt = widget.realtimeEvents?.value;
+    if (evt == null || !mounted) return;
+    if (evt.conversationId != widget.conversationId) return;
+    if (evt.type == 'typing') {
+      final peerId = conversation?.peerUserId ?? '';
+      if (peerId.isNotEmpty && evt.senderId != peerId) return;
+      peerTypingTimer?.cancel();
+      if (!peerTyping) setState(() => peerTyping = true);
+      peerTypingTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted && peerTyping) setState(() => peerTyping = false);
+      });
+      return;
+    }
+    if (evt.type == 'message.new' && peerTyping) {
+      peerTypingTimer?.cancel();
+      setState(() => peerTyping = false);
+    }
+    if (evt.type == 'message.new' ||
+        evt.type == 'message.updated' ||
+        evt.type == 'message.reaction' ||
+        evt.type == 'message.read') {
+      _poll();
+    }
+  }
+
+  void _jumpToMessage(String targetId) {
+    final key = _messageKeys[targetId];
+    final ctx = key?.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 280),
+        alignment: 0.4,
+        curve: Curves.easeOutCubic,
+      );
+      highlightTimer?.cancel();
+      setState(() => highlightedMessageId = targetId);
+      highlightTimer = Timer(const Duration(milliseconds: 1200), () {
+        if (mounted) setState(() => highlightedMessageId = null);
+      });
+    }
+  }
+
+  void _onPresenceUpdated() {
+    final current = conversation;
+    if (current == null || !mounted) return;
+    final u = widget.presenceUpdates?.value[current.peerUserId];
+    if (u == null) return;
+    if (u.isActive == current.isActive &&
+        u.lastActiveAt == current.lastActiveAt) {
+      return;
+    }
+    setState(() {
+      conversation = current.copyWith(
+        isActive: u.isActive,
+        lastActiveAt: u.lastActiveAt,
+      );
+    });
+  }
+
+  String _presenceText(ConversationItem peer) {
+    if (peer.isActive) return 'Active now';
+    final seen = peer.lastActiveAt;
+    if (seen != null) {
+      final diff = DateTime.now().toUtc().difference(seen.toUtc());
+      if (diff.inMinutes < 1) return 'Active just now';
+      if (diff.inDays >= 7) return 'Active ${relativeTime(seen)}';
+      return 'Active ${relativeTime(seen)} ago';
+    }
+    return '@${peer.peerUsername}';
   }
 
   void _startPolling() {
@@ -126,9 +219,18 @@ class _ChatScreenState extends State<ChatScreen> {
       if (!mounted) return;
       final loadedConversation = results[0] as ConversationItem;
       final page = results[1] as MessagePage;
+      final loaded = page.messages.reversed.toList();
+      String? firstUnread;
+      for (final m in loaded) {
+        if (!m.isMine && !m.read) {
+          firstUnread = m.id;
+          break;
+        }
+      }
       setState(() {
         conversation = loadedConversation;
-        messages = page.messages.reversed.toList();
+        messages = loaded;
+        firstUnreadId = firstUnread;
         nextCursor = page.nextCursor;
         loading = false;
         loadFailed = false;
@@ -312,6 +414,78 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  void _openMediaPicker() {
+    if (sending) return;
+    showCupertinoModalPopup<void>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        actions: [
+          CupertinoActionSheetAction(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _pickAndSendPhoto();
+            },
+            child: const Text('Send Photo'),
+          ),
+          CupertinoActionSheetAction(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _pickAndSendVideo();
+            },
+            child: const Text('Send Video (max 25 MB)'),
+          ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('Cancel'),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickAndSendVideo() async {
+    if (sending) return;
+    try {
+      final file = await ImagePicker().pickVideo(
+        source: ImageSource.gallery,
+        maxDuration: const Duration(minutes: 2),
+      );
+      if (file == null || !mounted) return;
+      final bytes = await file.readAsBytes();
+      if (bytes.length > (25 << 20)) {
+        setState(() => notice = 'Video must be 25 MB or smaller.');
+        return;
+      }
+      setState(() {
+        sending = true;
+        notice = '';
+      });
+      final created = await widget.api.sendMediaMessage(
+        widget.conversationId,
+        imageBytes: bytes,
+        filename: file.name.isEmpty ? 'video.mp4' : file.name,
+        caption: compose.text.trim(),
+        replyToId: replyingTo?.id,
+      );
+      if (!mounted) return;
+      _mediaCache[created.id] = bytes;
+      setState(() {
+        messages = [...messages, created]..sort(_compareMessages);
+        replyingTo = null;
+        compose.clear();
+      });
+      _scrollToBottom();
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } on SocialException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } catch (_) {
+      if (mounted) setState(() => notice = 'Could not send video.');
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
   Future<void> _pickAndSendPhoto() async {
     if (sending) return;
     try {
@@ -404,85 +578,39 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _showMessageActions(MessageItem message) {
     if (message.unsent) return;
-    final palette = ZinoPalette.of(context);
-    showCupertinoModalPopup<void>(
-      context: context,
-      builder: (ctx) => CupertinoActionSheet(
-        title: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            for (final emoji in _reactionEmojis)
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _toggleReaction(message, emoji);
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                  child: Text(emoji, style: const TextStyle(fontSize: 24)),
-                ),
-              ),
-          ],
-        ),
-        actions: [
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(ctx);
-              setState(() {
-                editingMessage = null;
-                replyingTo = message;
-              });
-            },
-            child: const Text('Reply'),
-          ),
-          if (message.body.isNotEmpty)
-            CupertinoActionSheetAction(
-              onPressed: () {
-                Navigator.pop(ctx);
-                Clipboard.setData(ClipboardData(text: message.body));
-              },
-              child: const Text('Copy'),
-            ),
-          if (_canEdit(message))
-            CupertinoActionSheetAction(
-              onPressed: () {
-                Navigator.pop(ctx);
-                setState(() {
-                  replyingTo = null;
-                  editingMessage = message;
-                  compose.text = message.body;
-                  compose.selection = TextSelection.fromPosition(
-                    TextPosition(offset: compose.text.length),
-                  );
-                });
-              },
-              child: const Text('Edit'),
-            ),
-          if (message.isMine)
-            CupertinoActionSheetAction(
-              isDestructiveAction: true,
-              onPressed: () {
-                Navigator.pop(ctx);
-                _unsend(message);
-              },
-              child: Text(
-                'Unsend',
-                style: TextStyle(color: ZinoPalette.coral),
-              ),
-            ),
-        ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(ctx),
-          child: Text(
-            'Cancel',
-            style: TextStyle(
-              fontWeight: FontWeight.w700,
-              color: palette.text,
-            ),
-          ),
-        ),
+    showZinoDmHoldMenu(
+      context,
+      message: message,
+      canEdit: _canEdit(message),
+      onReact: (emoji) => _toggleReaction(message, emoji),
+      onReply: () {
+        setState(() {
+          editingMessage = null;
+          replyingTo = message;
+        });
+      },
+      onCopy: message.body.isNotEmpty
+          ? () => Clipboard.setData(ClipboardData(text: message.body))
+          : null,
+      onForward: () => ForwardSheet.show(
+        context,
+        api: widget.api,
+        message: message,
+        onSessionExpired: widget.onSessionExpired,
       ),
+      onEdit: _canEdit(message)
+          ? () {
+              setState(() {
+                replyingTo = null;
+                editingMessage = message;
+                compose.text = message.body;
+                compose.selection = TextSelection.fromPosition(
+                  TextPosition(offset: compose.text.length),
+                );
+              });
+            }
+          : null,
+      onUnsend: message.isMine ? () => _unsend(message) : null,
     );
   }
 
@@ -565,6 +693,78 @@ class _ChatScreenState extends State<ChatScreen> {
             color: palette.textMuted,
             fontSize: 13,
             fontStyle: FontStyle.italic,
+          ),
+        ),
+      );
+    } else if (message.messageType == 'video' && message.mediaUrl.isNotEmpty) {
+      _ensureMediaLoaded(message.id);
+      final bytes = _mediaCache[message.id];
+      bubble = GestureDetector(
+        onTap: bytes == null
+            ? null
+            : () => VideoViewerScreen.show(
+                  context,
+                  bytes: bytes,
+                  messageId: message.id,
+                  caption: message.body,
+                ),
+        child: Container(
+          width: 224,
+          decoration: BoxDecoration(
+            color: const Color(0xFF181224),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: palette.border),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                height: 140,
+                alignment: Alignment.center,
+                color: const Color(0xFF110C1B),
+                child: bytes == null
+                    ? const CupertinoActivityIndicator(
+                        color: CupertinoColors.white)
+                    : Container(
+                        width: 50,
+                        height: 50,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: ZinoPalette.coral.withValues(alpha: 0.92),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          LucideIcons.play,
+                          color: CupertinoColors.white,
+                          size: 22,
+                        ),
+                      ),
+              ),
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                child: Row(
+                  children: [
+                    const Icon(LucideIcons.video,
+                        size: 13, color: CupertinoColors.white),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        message.body.isNotEmpty ? message.body : 'Video',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: CupertinoColors.white,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       );
@@ -665,7 +865,28 @@ class _ChatScreenState extends State<ChatScreen> {
         child: Text.rich(
           TextSpan(
             children: [
-              TextSpan(text: message.body),
+              ...buildSocialTextSpans(
+                context,
+                message.body,
+                baseStyle: TextStyle(color: fg, fontSize: 14, height: 1.4),
+                api: widget.api,
+                onSessionExpired: widget.onSessionExpired,
+              ).map((span) {
+                if (isMine &&
+                    span is TextSpan &&
+                    span.style?.color == ZinoPalette.coral) {
+                  return TextSpan(
+                    text: span.text,
+                    recognizer: span.recognizer,
+                    style: span.style?.copyWith(
+                      color: CupertinoColors.white,
+                      fontWeight: FontWeight.w700,
+                      decoration: TextDecoration.underline,
+                    ),
+                  );
+                }
+                return span;
+              }),
               if (message.editedAt != null)
                 TextSpan(
                   text: '  edited',
@@ -707,26 +928,31 @@ class _ChatScreenState extends State<ChatScreen> {
                   isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
               children: [
                 if (message.replyTo != null)
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 4),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: palette.surfaceSubtle,
-                      borderRadius: BorderRadius.circular(8),
-                      border: const Border(
-                        left: BorderSide(color: ZinoPalette.coral, width: 2.5),
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _jumpToMessage(message.replyTo!.id),
+                    child: Container(
+                      margin: const EdgeInsets.only(bottom: 4),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 9, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: palette.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(8),
+                        border: const Border(
+                          left: BorderSide(color: ZinoPalette.coral, width: 2.5),
+                        ),
                       ),
-                    ),
-                    child: Text(
-                      message.replyTo!.unsent
-                          ? 'Original message unsent'
-                          : message.replyTo!.messageType == 'image'
-                              ? 'Photo'
-                              : message.replyTo!.body,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 11.5, color: palette.textMuted),
+                      child: Text(
+                        message.replyTo!.unsent
+                            ? 'Original message unsent'
+                            : message.replyTo!.messageType == 'image'
+                                ? 'Photo'
+                                : message.replyTo!.body,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style:
+                            TextStyle(fontSize: 11.5, color: palette.textMuted),
+                      ),
                     ),
                   ),
                 GestureDetector(
@@ -779,62 +1005,109 @@ class _ChatScreenState extends State<ChatScreen> {
     final isLastOutgoing = message.isMine &&
         index == messages.lastIndexWhere((item) => item.isMine);
     final hasReact = message.reactions.isNotEmpty;
+    final key = _messageKeys.putIfAbsent(message.id, GlobalKey.new);
+    final isHighlighted = highlightedMessageId == message.id;
+    final showUnreadDivider =
+        firstUnreadId != null && firstUnreadId == message.id;
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        12,
-        groupedWithPrev ? 2 : 6,
-        12,
-        hasReact ? 16 : (groupedWithNext ? 2 : 6),
-      ),
-      child: Column(
-        crossAxisAlignment:
-            message.isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-        children: [
-          _bubbleContent(
-            palette,
-            message,
-            !message.isMine && !groupedWithNext,
-            groupedWithPrev,
-            groupedWithNext,
-          ),
-          if (isLastOutgoing || !groupedWithNext)
-            Padding(
-              padding: EdgeInsets.fromLTRB(
-                message.isMine ? 0 : 35,
-                hasReact ? 14 : 3,
-                4,
-                0,
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    relativeTime(message.createdAt),
-                    style: TextStyle(fontSize: 10.5, color: palette.textMuted),
+    return Column(
+      key: key,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (showUnreadDivider)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Row(
+              children: [
+                Expanded(child: Container(height: 0.8, color: ZinoPalette.coral.withValues(alpha: 0.35))),
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 10),
+                  child: Text(
+                    'New messages',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: ZinoPalette.coral,
+                    ),
                   ),
-                  if (isLastOutgoing) ...[
-                    Text(
-                      ' · ',
-                      style:
-                          TextStyle(fontSize: 10.5, color: palette.textMuted),
-                    ),
-                    Text(
-                      message.read ? 'Read' : 'Sent',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w600,
-                        color: message.read
-                            ? ZinoPalette.coral
-                            : palette.textMuted,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
+                ),
+                Expanded(child: Container(height: 0.8, color: ZinoPalette.coral.withValues(alpha: 0.35))),
+              ],
             ),
-        ],
-      ),
+          ),
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          color: isHighlighted
+              ? ZinoPalette.coral.withValues(alpha: 0.14)
+              : const Color(0x00000000),
+          padding: EdgeInsets.fromLTRB(
+            12,
+            groupedWithPrev ? 2 : 6,
+            12,
+            hasReact ? 16 : (groupedWithNext ? 2 : 6),
+          ),
+          child: Column(
+            crossAxisAlignment: message.isMine
+                ? CrossAxisAlignment.end
+                : CrossAxisAlignment.start,
+            children: [
+              SwipeToReply(
+                isMine: message.isMine,
+                enabled: !message.unsent,
+                onReply: () {
+                  setState(() {
+                    editingMessage = null;
+                    replyingTo = message;
+                  });
+                },
+                child: _bubbleContent(
+                  palette,
+                  message,
+                  !message.isMine && !groupedWithNext,
+                  groupedWithPrev,
+                  groupedWithNext,
+                ),
+              ),
+              if (isLastOutgoing || !groupedWithNext)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    message.isMine ? 0 : 35,
+                    hasReact ? 14 : 3,
+                    4,
+                    0,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        relativeTime(message.createdAt),
+                        style:
+                            TextStyle(fontSize: 10.5, color: palette.textMuted),
+                      ),
+                      if (isLastOutgoing) ...[
+                        Text(
+                          ' · ',
+                          style: TextStyle(
+                              fontSize: 10.5, color: palette.textMuted),
+                        ),
+                        Text(
+                          message.read ? 'Read' : 'Sent',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: message.read
+                                ? ZinoPalette.coral
+                                : palette.textMuted,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -885,7 +1158,7 @@ class _ChatScreenState extends State<ChatScreen> {
       controller: scroll,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.symmetric(vertical: 10),
-      itemCount: messages.length + (showEarlier ? 1 : 0),
+      itemCount: messages.length + (showEarlier ? 1 : 0) + (peerTyping ? 1 : 0),
       itemBuilder: (context, index) {
         if (showEarlier && index == 0) {
           return Center(
@@ -901,7 +1174,32 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           );
         }
-        return _messageBubble(palette, showEarlier ? index - 1 : index);
+        final msgIndex = showEarlier ? index - 1 : index;
+        if (peerTyping && msgIndex == messages.length) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(47, 4, 12, 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                decoration: BoxDecoration(
+                  color: palette.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Text(
+                  'typing…',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: palette.textMuted,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+        return _messageBubble(palette, msgIndex);
       },
     );
   }
@@ -943,10 +1241,30 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
                 const SizedBox(width: 10),
                 if (peer != null) ...[
-                  UserAvatar(
-                    username: peer.peerUsername,
-                    avatarUrl: peer.peerAvatarUrl,
-                    radius: 19,
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      UserAvatar(
+                        username: peer.peerUsername,
+                        avatarUrl: peer.peerAvatarUrl,
+                        radius: 19,
+                      ),
+                      if (peer.isActive)
+                        Positioned(
+                          right: -1,
+                          bottom: -1,
+                          child: Container(
+                            width: 11,
+                            height: 11,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF34C759),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                  color: palette.surface, width: 2),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                   const SizedBox(width: 10),
                 ],
@@ -964,11 +1282,44 @@ class _ChatScreenState extends State<ChatScreen> {
                           color: palette.text,
                         ),
                       ),
-                      if (peer != null && peer.peerUsername.isNotEmpty)
-                        Text(
-                          '@${peer.peerUsername}',
-                          style:
-                              TextStyle(fontSize: 12, color: palette.textMuted),
+                      if (peer != null &&
+                          (peerTyping ||
+                              peer.isActive ||
+                              peer.lastActiveAt != null ||
+                              peer.peerUsername.isNotEmpty))
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (!peerTyping && peer.isActive) ...[
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: const BoxDecoration(
+                                  color: Color(0xFF34C759),
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                            ],
+                            Flexible(
+                              child: Text(
+                                peerTyping ? 'typing…' : _presenceText(peer),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: (peerTyping || peer.isActive)
+                                      ? FontWeight.w600
+                                      : FontWeight.normal,
+                                  color: peerTyping
+                                      ? ZinoPalette.coral
+                                      : (peer.isActive
+                                          ? const Color(0xFF34C759)
+                                          : palette.textMuted),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                     ],
                   ),
@@ -1072,11 +1423,12 @@ class _ChatScreenState extends State<ChatScreen> {
                       ],
                     ),
                   ),
+                MentionSuggestions(api: widget.api, controller: compose),
                 Row(
                   children: [
                     GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: sending ? null : _pickAndSendPhoto,
+                      onTap: sending ? null : _openMediaPicker,
                       child: Container(
                         width: 36,
                         height: 36,

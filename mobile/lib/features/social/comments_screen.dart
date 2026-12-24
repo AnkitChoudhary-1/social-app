@@ -2,6 +2,8 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
+import 'mention_suggestions.dart';
+import 'rich_text.dart';
 import 'time_format.dart';
 import 'user_avatar.dart';
 import 'zino_colors.dart';
@@ -73,6 +75,47 @@ class _CommentsScreenState extends State<CommentsScreen> {
 
   void _notifyCount() {
     widget.onCountChanged?.call(count);
+  }
+
+  Future<void> _toggleCommentLike(CommentItem comment) async {
+    final idx = comments.indexWhere((c) => c.id == comment.id);
+    if (idx < 0) return;
+    final wasLiked = comment.likedByMe;
+    final prevCount = comment.likeCount;
+    setState(() {
+      comments[idx] = comment.copyWith(
+        likedByMe: !wasLiked,
+        likeCount: (prevCount + (wasLiked ? -1 : 1)).clamp(0, 1 << 30),
+      );
+    });
+    try {
+      final serverCount = wasLiked
+          ? await widget.api.unlikeComment(comment.id)
+          : await widget.api.likeComment(comment.id);
+      if (!mounted) return;
+      final currentIdx = comments.indexWhere((c) => c.id == comment.id);
+      if (currentIdx >= 0) {
+        setState(() {
+          comments[currentIdx] = comments[currentIdx].copyWith(
+            likedByMe: !wasLiked,
+            likeCount: serverCount,
+          );
+        });
+      }
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } catch (_) {
+      if (!mounted) return;
+      final currentIdx = comments.indexWhere((c) => c.id == comment.id);
+      if (currentIdx >= 0) {
+        setState(() {
+          comments[currentIdx] = comments[currentIdx].copyWith(
+            likedByMe: wasLiked,
+            likeCount: prevCount,
+          );
+        });
+      }
+    }
   }
 
   Future<void> _load() async {
@@ -428,15 +471,60 @@ class _CommentsScreenState extends State<CommentsScreen> {
                                           ],
                                         ),
                                         const SizedBox(height: 3),
-                                        Text(
-                                          comment.body,
-                                          style: TextStyle(
-                                            fontSize: 13.5,
-                                            height: 1.4,
-                                            color: palette.text,
+                                        Text.rich(
+                                          TextSpan(
+                                            children: buildSocialTextSpans(
+                                              context,
+                                              comment.body,
+                                              baseStyle: TextStyle(
+                                                fontSize: 13.5,
+                                                height: 1.4,
+                                                color: palette.text,
+                                              ),
+                                              api: widget.api,
+                                              onSessionExpired:
+                                                  widget.onSessionExpired,
+                                            ),
                                           ),
                                         ),
                                       ],
+                                    ),
+                                  ),
+                                  GestureDetector(
+                                    key:
+                                        ValueKey('like-comment-${comment.id}'),
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => _toggleCommentLike(comment),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 6, vertical: 6),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            LucideIcons.heart,
+                                            size: 16,
+                                            color: comment.likedByMe
+                                                ? ZinoPalette.coral
+                                                : palette.textMuted,
+                                          ),
+                                          if (comment.likeCount > 0)
+                                            Padding(
+                                              padding:
+                                                  const EdgeInsets.only(top: 2),
+                                              child: Text(
+                                                '${comment.likeCount}',
+                                                style: TextStyle(
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: comment.likedByMe
+                                                      ? ZinoPalette.coral
+                                                      : palette.textMuted,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                   if (comment.isMine)
@@ -505,6 +593,7 @@ class _CommentsScreenState extends State<CommentsScreen> {
                     ),
                   ),
                   const SizedBox(height: 9),
+                  MentionSuggestions(api: widget.api, controller: compose),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [

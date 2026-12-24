@@ -25,7 +25,11 @@ Authentication and the social core are implemented:
 - Idempotent follow/unfollow and follower/following/post counts; private profiles restrict posts, follower lists, likers, comments, direct post access, notifications, and image reads to approved followers
 - Blocking (removing follows, follow requests, and notifications, and hiding profile/content/activity), reporting users/posts, and bookmarking posts
 - User search by username or display name, ranked by exact username, username prefix, display-name prefix, then substring
-- Posts with one JPEG/PNG image (up to 5 MB, validated dimensions) plus a caption of up to 2,200 characters; owners can edit captions
+- Multiple-image carousel posts (up to 10 photos/GIFs per post), animated GIF support (frame-validated, stored verbatim), JPEG/PNG validation (up to 5 MB each), and captions up to 2,200 characters; owners can edit captions
+- Comment likes, clickable `@mentions` and `#hashtags`, and `@mention` autocomplete across comments, DMs, and post captions
+- Real-time notifications (SSE live banners + Firebase Cloud Messaging off-app push) with **notification edit/delete sync** (data-only FCM updates active DM notifications silently on edit and cancels them on unsend)
+- Active Status (live green dot + persisted `last_active_at`) with reciprocal **Show Active Status** privacy toggle in Profile settings
+- Rich Instagram-style DMs: instant SSE message delivery, animated typing indicator, swipe-to-reply with haptic threshold, custom Zino hold menu (wink-bubble reactions, spotlight clone, quick grid), reply jump with highlight, `"New messages"` unread divider, photo & **video DMs** (up to 25 MB MP4/MOV/WebM with full-screen playback), and message forwarding with a coral brand-colored sheet
 - Post details, authenticated post image retrieval, and paginated liker lists
 - Idempotent post likes, like/comment counts on every post, and comments (1–1,000 characters) with keyset pagination and owner-only deletion
 - Following feed (self plus followed accounts) and global Explore feed ordered newest first with keyset cursor pagination
@@ -60,31 +64,35 @@ All social endpoints require `Authorization: Bearer <access_token>`:
 | `GET` | `/v1/notifications?limit=&cursor=` | Activity notifications newest first with actor, visible post thumbnail, and comment preview |
 | `GET` | `/v1/notifications/unread-count` | Unread notification count (`{"count": n}`) |
 | `POST` | `/v1/notifications/read` | Mark one notification read (`{"id": "..."}`) or all read with an empty body (`204`) |
-| `GET` | `/v1/events` | Server-Sent Events (SSE) stream for live DM, reaction, read-receipt, and typing updates |
-| `GET` | `/v1/conversations?limit=&cursor=` | Inbox ordered by latest message with peer profile, last-message preview, and unread count |
+| `GET` | `/v1/events` | Server-Sent Events (SSE) stream for live DM, presence, reaction, read-receipt, notification, and typing updates |
+| `POST` / `DELETE` | `/v1/devices` | Register or unregister an FCM device token for push notifications |
+| `GET` | `/v1/conversations?limit=&cursor=` | Inbox ordered by latest message with peer profile, active status, last-message preview, and unread count |
 | `GET` | `/v1/conversations/unread-count` | Unread direct-message count (`{"count": n}`) |
 | `POST` | `/v1/conversations` | Get or create the direct conversation with a username (`{"username": "..."}`) |
 | `GET` | `/v1/conversations/{id}` | Conversation metadata and peer profile |
 | `GET` | `/v1/conversations/{id}/messages?limit=&cursor=` | Message history newest first with keyset pagination, replies, reactions, and media metadata |
 | `POST` | `/v1/conversations/{id}/messages` | Send a message (`{"body": "...", "reply_to_id": "..."}`, 1–2,000 characters) |
-| `POST` | `/v1/conversations/{id}/media` | Upload a photo DM (`multipart/form-data` field `image`, optional `caption` and `reply_to_id`) |
-| `GET` | `/v1/messages/{id}/media` | Authenticated, participant-checked photo DM bytes (`private, no-store`) |
-| `PATCH` | `/v1/messages/{id}` | Sender-only edit for text messages within 15 minutes (`{"body": "..."}`) |
-| `DELETE` | `/v1/messages/{id}` | Sender-only unsend (clears body/media and removes S3 object) |
+| `POST` | `/v1/conversations/{id}/media` | Upload a photo or video DM (`multipart/form-data` field `media` or `image`, up to 25 MB for MP4/MOV/WebM) |
+| `GET` | `/v1/messages/{id}/media` | Authenticated, participant-checked photo/video DM bytes (`private, no-store`) |
+| `PATCH` | `/v1/messages/{id}` | Sender-only edit for text messages within 15 minutes (`{"body": "..."}`; updates active FCM notification) |
+| `DELETE` | `/v1/messages/{id}` | Sender-only unsend (clears body/media, removes S3 object, and cancels active FCM notification) |
+| `POST` | `/v1/messages/{id}/forward` | Forward a text, image, video, or shared-post message to another conversation |
 | `PUT` / `DELETE` | `/v1/messages/{id}/reaction` | Set (`{"emoji": "..."}`) or remove the viewer's emoji reaction on a message |
 | `POST` | `/v1/conversations/{id}/typing` | Broadcast an ephemeral typing indicator to the peer (`204`) |
 | `POST` | `/v1/conversations/{id}/read` | Mark incoming messages in a conversation read (`204`) |
 | `GET` | `/v1/feed?limit=&cursor=` | Self + followed accounts feed |
-| `POST` | `/v1/posts` | Create a post from `multipart/form-data` with `image` and optional `caption` |
+| `POST` | `/v1/posts` | Create a post from `multipart/form-data` with `images` (up to 10 photos/GIFs) or `image` and optional `caption` |
 | `GET` | `/v1/posts/{id}` | Fetch one visible post |
 | `PATCH` | `/v1/posts/{id}` | Owner-only caption update (`{"caption": "..."}`) |
-| `GET` | `/v1/posts/{id}/image` | Authenticated, visibility-checked post image bytes (`private, no-store`) |
+| `GET` | `/v1/posts/{id}/image` | Authenticated, visibility-checked primary post image/GIF bytes (`private, no-store`) |
+| `GET` | `/v1/posts/{id}/media/{index}` | Authenticated, visibility-checked carousel media item bytes (`private, no-store`) |
 | `DELETE` | `/v1/posts/{id}` | Delete an owned post and its media |
 | `POST` / `DELETE` | `/v1/posts/{id}/like` | Like or unlike a post (idempotent, `204`) |
 | `GET` | `/v1/posts/{id}/likes?limit=&cursor=` | Paginated list of users who liked a visible post |
 | `POST` / `DELETE` | `/v1/posts/{id}/bookmark` | Save or unsave a visible post (idempotent, `204`) |
 | `GET` | `/v1/posts/{id}/comments?limit=&cursor=` | List comments oldest first with keyset pagination |
 | `POST` | `/v1/posts/{id}/comments` | Add a comment (`{"body": "..."}`, 1–1,000 characters) |
+| `PUT` / `DELETE` | `/v1/comments/{id}/like` | Like or unlike a comment (`{"like_count": n}`) |
 | `DELETE` | `/v1/comments/{id}` | Delete an owned comment or one on an owned post |
 | `POST` | `/v1/reports` | Report a `user`, `post`, or `comment` with a reason |
 

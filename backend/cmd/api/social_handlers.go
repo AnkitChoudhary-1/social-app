@@ -132,8 +132,9 @@ func (s *server) updateMe(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Username    *string `json:"username"`
 		DisplayName *string `json:"display_name"`
-		Bio         *string `json:"bio"`
-		IsPrivate   *bool   `json:"is_private"`
+		Bio              *string `json:"bio"`
+		IsPrivate        *bool   `json:"is_private"`
+		ShowActiveStatus *bool   `json:"show_active_status"`
 	}
 	if !decodeJSONBody(w, r, &input) {
 		return
@@ -141,11 +142,22 @@ func (s *server) updateMe(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
 	profile, err := s.social.UpdateProfile(ctx, userID, social.ProfileUpdate{
-		Username: input.Username, DisplayName: input.DisplayName, Bio: input.Bio, IsPrivate: input.IsPrivate,
+		Username:         input.Username,
+		DisplayName:      input.DisplayName,
+		Bio:              input.Bio,
+		IsPrivate:        input.IsPrivate,
+		ShowActiveStatus: input.ShowActiveStatus,
 	})
 	if err != nil {
 		s.writeSocialError(w, err)
 		return
+	}
+	if input.ShowActiveStatus != nil {
+		if *input.ShowActiveStatus {
+			s.broadcastPresence(userID, s.events.isOnline(userID), time.Time{})
+		} else {
+			s.broadcastPresence(userID, false, time.Time{})
+		}
 	}
 	writeJSON(w, http.StatusOK, profile)
 }
@@ -178,6 +190,9 @@ func (s *server) follow(w http.ResponseWriter, r *http.Request) {
 	if err := s.social.Follow(ctx, userID, r.PathValue("username")); err != nil {
 		s.writeSocialError(w, err)
 		return
+	}
+	if targetID := s.social.UserIDByUsername(ctx, r.PathValue("username")); targetID != "" {
+		s.notifySocialEvent(ctx, targetID, userID, "follow", "", "started following you")
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -276,8 +291,8 @@ func (s *server) createPost(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnsupportedMediaType, "multipart_required")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, int64(social.MaxImageBytes)+(128<<10))
-	if err := r.ParseMultipartForm(1 << 20); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, int64(social.MaxImageBytes*social.MaxPostImages)+(512<<10))
+	if err := r.ParseMultipartForm(2 << 20); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			writeError(w, http.StatusRequestEntityTooLarge, "image_too_large")
@@ -289,24 +304,40 @@ func (s *server) createPost(w http.ResponseWriter, r *http.Request) {
 	if r.MultipartForm != nil {
 		defer r.MultipartForm.RemoveAll()
 	}
-	file, _, err := r.FormFile("image")
-	if err != nil {
+	headers := r.MultipartForm.File["images"]
+	if len(headers) == 0 {
+		headers = r.MultipartForm.File["image"]
+	}
+	if len(headers) == 0 {
 		writeError(w, http.StatusBadRequest, "image_required")
 		return
 	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, social.MaxImageBytes+1))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request")
+	if len(headers) > social.MaxPostImages {
+		writeError(w, http.StatusBadRequest, "invalid_image")
 		return
 	}
-	if len(data) > social.MaxImageBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "image_too_large")
-		return
+	images := make([][]byte, 0, len(headers))
+	for _, fh := range headers {
+		file, err := fh.Open()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request")
+			return
+		}
+		data, err := io.ReadAll(io.LimitReader(file, social.MaxImageBytes+1))
+		_ = file.Close()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request")
+			return
+		}
+		if len(data) > social.MaxImageBytes {
+			writeError(w, http.StatusRequestEntityTooLarge, "image_too_large")
+			return
+		}
+		images = append(images, data)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	post, err := s.social.CreatePost(ctx, userID, r.FormValue("caption"), data)
+	post, err := s.social.CreatePostWithImages(ctx, userID, r.FormValue("caption"), images)
 	if err != nil {
 		s.writeSocialError(w, err)
 		return
@@ -341,6 +372,9 @@ func (s *server) likePost(w http.ResponseWriter, r *http.Request) {
 	if err := s.social.LikePost(ctx, userID, r.PathValue("id")); err != nil {
 		s.writeSocialError(w, err)
 		return
+	}
+	if ownerID := s.social.PostOwnerID(ctx, r.PathValue("id")); ownerID != "" {
+		s.notifySocialEvent(ctx, ownerID, userID, "like", r.PathValue("id"), "liked your post")
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -402,6 +436,9 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeSocialError(w, err)
 		return
+	}
+	if ownerID := s.social.PostOwnerID(ctx, r.PathValue("id")); ownerID != "" {
+		s.notifySocialEvent(ctx, ownerID, userID, "comment", r.PathValue("id"), "commented: "+comment.Body)
 	}
 	writeJSON(w, http.StatusCreated, comment)
 }
